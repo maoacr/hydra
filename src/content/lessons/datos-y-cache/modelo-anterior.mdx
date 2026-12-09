@@ -1,0 +1,97 @@
+Cache Components es el modelo recomendado y el que viene activado en apps nuevas, pero la mayoría del código de Next.js en producción hoy usa el modelo anterior (o el Pages Router). Esta lección es un diccionario para **leer** ese código y **migrarlo**.
+
+## Cómo reconocerlo
+
+Si en un proyecto ves cualquiera de estos elementos, no está usando Cache Components:
+
+```tsx
+export const dynamic = "force-dynamic";      // o "force-static", "error", "auto"
+export const revalidate = 60;                 // segundos
+export const fetchCache = "force-no-store";
+export const dynamicParams = false;
+
+fetch(url, { cache: "force-cache" });
+fetch(url, { next: { revalidate: 3600, tags: ["posts"] } });
+
+import { unstable_cache } from "next/cache";
+import { unstable_noStore } from "next/cache";
+```
+
+## Cómo funcionaba
+
+En el modelo anterior la unidad era la **ruta**:
+
+- Una ruta era **estática** por defecto, salvo que usara una *dynamic API* (`cookies()`, `headers()`, `searchParams`, `connection()`) o un `fetch` con `cache: 'no-store'` en **cualquier** parte de su árbol. Entonces pasaba entera a dinámica.
+- `export const revalidate = N` convertía la ruta en ISR.
+- La caché de datos vivía en `fetch` (opciones `cache` y `next.revalidate`/`next.tags`) y, para funciones arbitrarias, en `unstable_cache`.
+- `dynamic = 'force-dynamic'` y `force-static` forzaban el modo de toda la ruta.
+
+El problema estructural: una sola lectura de cookie en un componente profundo arrastraba toda la página al render por petición, y la caché estaba repartida entre opciones de `fetch`, configuración de segmento y `unstable_cache`.
+
+## Diccionario de migración
+
+| Modelo anterior | Con Cache Components |
+| --- | --- |
+| `export const revalidate = 3600` | `'use cache'` + `cacheLife('hours')` en la página o en las funciones de datos |
+| `export const dynamic = 'force-dynamic'` | Eliminar. Envolver lo dinámico en `<Suspense>`; usar `connection()` si no hay Runtime API |
+| `export const dynamic = 'force-static'` | Eliminar. Cachear los accesos a datos con `'use cache'` |
+| `export const dynamicParams = false` | Eliminar. Llamar a `notFound()` cuando el recurso no exista |
+| `fetch(url, { cache: 'force-cache' })` | Envolver en una función con `'use cache'` |
+| `fetch(url, { next: { revalidate: 60 } })` | `'use cache'` + `cacheLife({ revalidate: 60 })` |
+| `fetch(url, { next: { tags: ['x'] } })` | `'use cache'` + `cacheTag('x')` |
+| `unstable_cache(fn, keys, { revalidate, tags })` | Función con `'use cache'`, `cacheLife` y `cacheTag` |
+| `unstable_noStore()` | `await connection()` |
+| `revalidateTag('x')` (un argumento) | `revalidateTag('x', 'max')`, o `updateTag('x')` en Server Actions |
+
+## Desde el Pages Router
+
+| Pages Router | App Router con Cache Components |
+| --- | --- |
+| `getStaticProps` | Server Component con datos predecibles o `'use cache'` |
+| `getStaticProps` + `revalidate` | `'use cache'` + `cacheLife` |
+| `getStaticPaths` | `generateStaticParams` |
+| `fallback: true` | App Shell con Partial Prefetching (`await params` dentro de `<Suspense>`) |
+| `fallback: 'blocking'` | `await params` fuera de `<Suspense>`, sin Partial Prefetching |
+| `getServerSideProps` | Runtime APIs dentro de `<Suspense>` |
+| `router.isFallback` | Innecesario: el fallback es el de `<Suspense>` |
+| `pages/api/*` | Route Handlers (`app/**/route.ts`) |
+| `_app.tsx` / `_document.tsx` | `app/layout.tsx` raíz |
+
+## Estrategia de migración
+
+La guía oficial *Migrating to Cache Components* propone activar el flag y dejar que los errores de validación guíen el trabajo, ruta por ruta:
+
+1. Activa `cacheComponents: true` (y `partialPrefetching`) en una rama.
+2. Elimina las exportaciones de segmento incompatibles (`dynamic`, `revalidate`, `fetchCache`, `dynamicParams`).
+3. Arranca `next dev` y recorre las rutas. Cada *insight* señala un acceso que hay que envolver en `<Suspense>`, cachear o mover.
+4. Sustituye las opciones de `fetch` y `unstable_cache` por funciones con `'use cache'`.
+5. Ejecuta `next build` y revisa qué rutas quedan como `○` y cuáles como `◐`.
+
+<Callout kind="nota">
+Ambos modelos pueden convivir en el tiempo (proyectos distintos), pero no dentro de una misma app: el flag es global. La herramienta de migración más útil es la propia validación de Next.js.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "En el modelo anterior, ¿qué pasaba si un componente profundo llamaba a cookies()?",
+    options: [
+      "Solo ese componente era dinámico",
+      "Toda la ruta pasaba a renderizarse en cada petición",
+      "Error de build",
+      "La cookie se ignoraba"
+    ],
+    answer: 1,
+    why: "La frontera era la ruta; cualquier dynamic API la volvía dinámica entera."
+  },
+  {
+    question: "¿Cómo migras fetch(url, { next: { revalidate: 60, tags: ['x'] } })?",
+    options: [
+      "export const revalidate = 60",
+      "Una función con 'use cache', cacheLife({ revalidate: 60 }) y cacheTag('x')",
+      "unstable_cache",
+      "connection()"
+    ],
+    answer: 1,
+    why: "La caché pasa de las opciones de fetch a la función que lo envuelve."
+  }
+]} />

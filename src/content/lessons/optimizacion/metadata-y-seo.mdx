@@ -1,0 +1,116 @@
+El App Router gestiona el `<head>` de forma declarativa: exportas metadata desde layouts y páginas, y Next.js la combina siguiendo el árbol de segmentos. Nada de manipular el DOM ni de librerías de "head".
+
+## Estática
+
+```tsx title="app/layout.tsx"
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  metadataBase: new URL("https://hydra.dev"),
+  title: { default: "Hydra", template: "%s · Hydra" },
+  description: "Next.js en profundidad",
+  openGraph: { type: "website", locale: "es_ES" },
+};
+```
+
+- `title.template` en un layout se aplica a los títulos de los segmentos hijos (`"Hidratación · Hydra"`).
+- `metadataBase` permite usar rutas relativas en campos que requieren URLs absolutas (imágenes OG, canonical).
+- La metadata de un segmento hijo **sobrescribe** campos del padre de forma superficial: si un hijo define `openGraph`, reemplaza el objeto completo, no lo fusiona en profundidad.
+
+## Dinámica: `generateMetadata`
+
+```tsx title="app/blog/[slug]/page.tsx"
+import type { Metadata } from "next";
+
+export async function generateMetadata({ params }: PageProps<"/blog/[slug]">): Promise<Metadata> {
+  const { slug } = await params;
+  const post = await getPost(slug); // misma función que la página: React.cache / 'use cache' evitan doble consulta
+  if (!post) return {};
+  return {
+    title: post.titulo,
+    description: post.resumen,
+    openGraph: { images: [post.imagen] },
+    alternates: { canonical: `/blog/${slug}` },
+  };
+}
+```
+
+Con Cache Components, `generateMetadata` sigue las mismas reglas que la página: si accede a datos sin caché o a Runtime APIs, Next.js te lo señala con los mismos insights. Las salidas son las mismas: cachear con `'use cache'` o aceptar que esa metadata sea de petición.
+
+### Metadata en streaming
+
+Cuando la metadata es dinámica, puede **llegar por streaming después** del shell, en lugar de bloquear la respuesta. Para los bots que necesitan verla en el `<head>` inicial, Next.js detecta su user agent y espera a la página completa (lo vimos en Streaming).
+
+## Archivos especiales
+
+Algunos metadatos se expresan como archivos en `app/`:
+
+| Archivo | Genera |
+| --- | --- |
+| `favicon.ico`, `icon.png`, `apple-icon.png` | Iconos (también versión `.tsx` generada por código) |
+| `opengraph-image.tsx`, `twitter-image.tsx` | Imágenes sociales generadas con `ImageResponse` |
+| `sitemap.ts` | `sitemap.xml` (y varios con `generateSitemaps`) |
+| `robots.ts` | `robots.txt` |
+| `manifest.ts` | Web App Manifest |
+
+```tsx title="app/blog/[slug]/opengraph-image.tsx"
+import { ImageResponse } from "next/og";
+
+export const size = { width: 1200, height: 630 };
+export const contentType = "image/png";
+
+export default async function OgImage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const post = await getPost(slug);
+  return new ImageResponse(
+    <div style={{ display: "flex", fontSize: 72, padding: 80, background: "#0f1524", color: "white" }}>
+      {post?.titulo ?? "Hydra"}
+    </div>,
+    size,
+  );
+}
+```
+
+```ts title="app/sitemap.ts"
+import type { MetadataRoute } from "next";
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const posts = await getAllPosts();
+  return posts.map((p) => ({ url: `https://hydra.dev/blog/${p.slug}`, lastModified: p.actualizado }));
+}
+```
+
+## Viewport, separado
+
+Configuraciones como `themeColor`, `colorScheme` o el `viewport` se exportan aparte, con `export const viewport` o `generateViewport`. No forman parte de `metadata`.
+
+## JSON-LD
+
+Para datos estructurados, la recomendación es renderizar un `<script type="application/ld+json">` en la página, serializando un objeto y escapando `<` para evitar inyección:
+
+```tsx
+<script
+  type="application/ld+json"
+  dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
+/>
+```
+
+<Quiz items={[
+  {
+    question: "Un layout define title.template '%s · Hydra' y una página exporta title: 'PPR'. ¿Qué título se usa?",
+    options: ["PPR", "PPR · Hydra", "Hydra", "Hydra · PPR"],
+    answer: 1,
+    why: "La plantilla del layout envuelve el título del segmento hijo."
+  },
+  {
+    question: "Un hijo define openGraph: { title: 'X' } y el padre openGraph: { type: 'website', title: 'Y' }. ¿Qué resultado obtienes?",
+    options: [
+      "openGraph fusionado: { type: 'website', title: 'X' }",
+      "openGraph del hijo reemplaza al del padre: { title: 'X' }",
+      "Error",
+      "Se usa el del padre"
+    ],
+    answer: 1,
+    why: "La combinación es superficial: el objeto anidado completo se reemplaza."
+  }
+]} />

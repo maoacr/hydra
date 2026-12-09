@@ -1,0 +1,133 @@
+El App Router usa el sistema de archivos como **API declarativa**. Cada carpeta dentro de `app/` es un segmento de URL, y un conjunto de nombres de archivo especiales define qué se renderiza en ese segmento y cómo se comporta.
+
+## Los archivos especiales y su jerarquía
+
+Para un segmento, Next.js compone los archivos en este orden de anidamiento:
+
+```tsx title="Jerarquía de un segmento (conceptual)"
+<Layout>
+  <Template>
+    <ErrorBoundary fallback={<Error />}>
+      <Suspense fallback={<Loading />}>
+        <NotFoundBoundary fallback={<NotFound />}>
+          <Page />
+        </NotFoundBoundary>
+      </Suspense>
+    </ErrorBoundary>
+  </Template>
+</Layout>
+```
+
+| Archivo | Rol | Detalle que importa |
+| --- | --- | --- |
+| `layout.tsx` | UI compartida que envuelve a los hijos | Persiste entre navegaciones: **no se vuelve a renderizar** y conserva estado |
+| `page.tsx` | La UI única de la ruta; la hace accesible públicamente | Sin `page`, la carpeta no es una ruta |
+| `template.tsx` | Como un layout, pero se **vuelve a montar** en cada navegación | Útil para animaciones de entrada o reiniciar estado |
+| `loading.tsx` | Fallback de `<Suspense>` para el segmento | Hace que la navegación responda al instante |
+| `error.tsx` | Error boundary del segmento | Debe ser Client Component |
+| `not-found.tsx` | UI para `notFound()` | |
+| `route.ts` | Endpoint HTTP | No puede convivir con `page` en el mismo segmento |
+| `default.tsx` | Fallback de un slot paralelo | Ver lección de rutas avanzadas |
+
+<Callout kind="cuidado" title="El error boundary no atrapa a su propio layout">
+Como `error.tsx` está **dentro** de `layout.tsx` en la jerarquía, un error lanzado en el layout de un segmento no lo atrapa el `error.tsx` de ese mismo segmento, sino el del segmento padre. Para errores del layout raíz existe `global-error.tsx`.
+</Callout>
+
+## Layouts: estado que sobrevive a la navegación
+
+Porque los layouts no se vuelven a renderizar al navegar entre sus hijos:
+
+- Un reproductor de audio en el layout sigue sonando al cambiar de página.
+- Un layout **no recibe** `searchParams`: si lo hiciera, tendría que volver a renderizarse en cada cambio de query. Si un componente del layout los necesita, debe ser un Client Component con `useSearchParams` (envuelto en `<Suspense>`).
+- Los datos que obtiene un layout no se vuelven a pedir al navegar entre páginas hermanas.
+
+El temario lateral de Hydra vive en `app/modulos/layout.tsx` por esta razón: no se vuelve a renderizar al cambiar de lección, y la lección activa se resalta con una pequeña isla cliente que lee `usePathname()`.
+
+## Segmentos dinámicos
+
+| Carpeta | Coincide con | `params` |
+| --- | --- | --- |
+| `[slug]` | `/blog/hola` | `{ slug: "hola" }` |
+| `[...slug]` | `/docs/a/b/c` | `{ slug: ["a", "b", "c"] }` |
+| `[[...slug]]` | `/docs` y `/docs/a/b` | `{ slug: undefined }` o array |
+
+Desde Next.js 15, `params` y `searchParams` son **promesas**. Eso no es un capricho: permite que el componente decida *dónde* esperar el valor, lo cual es la clave para maximizar el static shell (lo verás en PPR).
+
+## Tipos generados: `PageProps` y `LayoutProps`
+
+Next.js genera tipos globales a partir de tus rutas durante `next dev`, `next build` o `next typegen`. No necesitas declarar a mano la forma de `params`:
+
+```tsx title="app/modulos/[modulo]/[leccion]/page.tsx"
+export default async function Page({ params }: PageProps<"/modulos/[modulo]/[leccion]">) {
+  const { modulo, leccion } = await params; // tipado: { modulo: string; leccion: string }
+  // …
+}
+```
+
+```tsx title="app/modulos/layout.tsx"
+export default function Layout({ children }: LayoutProps<"/modulos">) {
+  return <div className="grid">{children}</div>;
+}
+```
+
+Si renombras la carpeta, TypeScript falla en todos los sitios que usaban el literal antiguo. Para enlaces tipados existe además la opción `typedRoutes` en `next.config.ts`.
+
+## Organización: grupos de rutas y carpetas privadas
+
+- **`(grupo)`**: una carpeta entre paréntesis **no aparece en la URL**. Sirve para agrupar rutas con layouts distintos (`(marketing)` y `(app)`) o para tener varios layouts raíz.
+- **`_carpeta`**: un guion bajo la excluye del enrutamiento. Útil para colocar componentes, utilidades o tests junto a la ruta que los usa.
+- **Colocación**: cualquier archivo que no sea un archivo especial puede vivir dentro de `app/` sin crear rutas. La convención del proyecto decide si colocas o separas en `src/components`.
+
+```text title="Estructura de ejemplo"
+app/
+├── (marketing)/
+│   ├── layout.tsx        ← layout de marketing
+│   └── precios/page.tsx  → /precios
+├── (app)/
+│   ├── layout.tsx        ← layout con sidebar
+│   └── panel/
+│       ├── _components/  ← privado, no es ruta
+│       └── page.tsx      → /panel
+└── api/
+    └── salud/route.ts    → /api/salud
+```
+
+## `template.tsx`: cuándo quieres perder el estado
+
+Un template se monta de nuevo con cada navegación (recibe una `key` única). Úsalo cuando el comportamiento de layout sea un problema: animaciones de entrada por página, contadores de vista con `useEffect` que deban dispararse en cada ruta, o formularios que deben reiniciarse.
+
+<Quiz items={[
+  {
+    question: "Un error se lanza en app/panel/layout.tsx. ¿Qué error.tsx lo atrapa?",
+    options: [
+      "app/panel/error.tsx",
+      "app/error.tsx (el del segmento padre)",
+      "Ninguno, siempre global-error.tsx",
+      "El del primer hijo"
+    ],
+    answer: 1,
+    why: "El boundary de un segmento está dentro de su layout, así que no puede atrapar errores de ese layout."
+  },
+  {
+    question: "¿Por qué un layout no recibe searchParams?",
+    options: [
+      "Porque los layouts son Client Components",
+      "Porque tendría que volver a renderizarse con cada cambio de query, y los layouts persisten entre navegaciones",
+      "Es un bug conocido",
+      "Porque searchParams solo existe en Route Handlers"
+    ],
+    answer: 1,
+    why: "La persistencia del layout es incompatible con depender de la query string."
+  },
+  {
+    question: "¿Qué hace la carpeta app/(marketing)?",
+    options: [
+      "Crea la ruta /marketing",
+      "Agrupa rutas sin afectar la URL, y permite darles un layout propio",
+      "La excluye del build",
+      "Crea un slot paralelo"
+    ],
+    answer: 1,
+    why: "Los paréntesis definen un grupo de rutas: organización sin segmento de URL."
+  }
+]} />

@@ -1,0 +1,87 @@
+Si ya sabes React, sabes describir una UI como función del estado. Lo que Next.js añade es **dónde y cuándo** se ejecuta esa función. Antes de cualquier patrón conviene tener en la cabeza el recorrido completo de una petición, porque todos los temas del curso son una pieza de este recorrido.
+
+## Visita directa: escribes la URL y pulsas Enter
+
+1. **Proxy.** Si existe `proxy.ts` (antes `middleware.ts`) y su `matcher` coincide, se ejecuta primero. Puede reescribir, redirigir, modificar cabeceras o responder directamente.
+2. **Resolución de ruta.** Next.js mapea la URL al árbol de carpetas de `app/`: qué `layout.tsx` anidados, qué `page.tsx`, qué segmentos dinámicos.
+3. **¿Hay algo prerenderizado?** Con Cache Components, cada ruta tiene un **static shell** generado en el build. Si existe, se envía de inmediato (desde disco o CDN).
+4. **Render de Server Components.** Los huecos dinámicos (lo que está dentro de `<Suspense>` y depende de la petición) se renderizan ahora. El resultado de renderizar Server Components no es HTML directamente, es el **RSC payload**: una representación serializada del árbol, con los resultados de los Server Components y referencias a los Client Components.
+5. **HTML.** Con ese payload, React renderiza HTML para la carga inicial (incluido el HTML de los Client Components, que también se prerenderizan). Todo viaja en **una respuesta en streaming**: primero el shell, luego cada hueco.
+6. **Hidratación.** En el navegador, el HTML se muestra al instante. Luego se carga el JavaScript de los Client Components, React reconcilia el árbol con el RSC payload que vino incrustado y adjunta los event handlers. A partir de ahí la página es interactiva.
+
+## Navegación cliente: haces clic en un `<Link>`
+
+Aquí está la mitad que muchos desarrolladores de React no ven:
+
+1. El `<Link>` ya hizo **prefetch** cuando entró al viewport: con Partial Prefetching, el App Shell de la ruta destino ya está en memoria.
+2. Al hacer clic **no se pide HTML**. El router pide el RSC payload de los segmentos que cambian.
+3. React aplica ese payload sobre el árbol actual. Los **layouts compartidos no se vuelven a renderizar** y conservan su estado (un input, un scroll, un reproductor).
+4. El router guarda lo recibido en la **caché del cliente**, de modo que volver atrás es instantáneo.
+
+<Callout kind="nota" title="Dos formatos, un mismo árbol">
+El HTML sirve para que el primer pintado sea rápido y para los bots. El RSC payload sirve para todo lo demás: hidratar, navegar y aplicar actualizaciones tras una Server Action. Cuando la documentación dice que algo "se prerenderiza", se guardan ambos.
+</Callout>
+
+## Qué se ejecuta dónde
+
+| Código | Build | Servidor (petición) | Navegador |
+| --- | --- | --- | --- |
+| Server Component sin datos dinámicos | ✓ | — | — |
+| Server Component con `cookies()` | — | ✓ | — |
+| Client Component (render inicial) | ✓ o en la petición | ✓ si está en un hueco | ✓ (hidratación y re-renders) |
+| `useEffect`, event handlers | — | — | ✓ |
+| Server Action | — | ✓ (POST) | se invoca desde aquí |
+| `proxy.ts` | — | ✓ antes de todo | — |
+
+Una consecuencia que conviene interiorizar: **un Client Component no es "código que solo corre en el navegador"**. Su render inicial también ocurre en el servidor; lo que solo corre en el navegador son sus efectos y sus manejadores de eventos.
+
+## El RSC payload, visto de cerca
+
+Abre DevTools, pestaña Network, y navega entre dos lecciones de Hydra con el temario lateral. Verás peticiones con `?_rsc=` o cabecera `RSC: 1`. Su contenido es texto con líneas como estas (simplificado):
+
+```text title="RSC payload (fragmento ilustrativo)"
+0:["$","article",null,{"children":[["$","h1",null,{"children":"Hidratación"}],...]}]
+1:I["src/components/lesson/quiz.tsx",["chunks/quiz.js"],"Quiz"]
+2:["$","$L1",null,{"items":[{"question":"..."}]}]
+```
+
+- Los Server Components ya **no existen** en el payload: solo su resultado (elementos `h1`, `article`…).
+- Los Client Components aparecen como **referencias** (`I[...]`) al chunk de JS que el navegador debe cargar, más las **props serializadas** que les pasaste.
+
+Esa es la razón de las reglas de la frontera cliente: lo que pasas como prop a un Client Component tiene que poder escribirse en este formato.
+
+<Quiz items={[
+  {
+    question: "Al navegar con <Link> entre dos páginas que comparten layout, ¿qué pide el navegador al servidor?",
+    options: [
+      "El HTML completo de la nueva página",
+      "El RSC payload de los segmentos que cambian",
+      "Solo el JavaScript de la nueva página",
+      "Nada, todo se renderiza en el cliente"
+    ],
+    answer: 1,
+    why: "Las navegaciones cliente usan el RSC payload; los layouts compartidos se conservan y no se vuelven a renderizar."
+  },
+  {
+    question: "¿Cómo aparece un Client Component dentro del RSC payload?",
+    options: [
+      "Como su HTML renderizado",
+      "Como una referencia a su chunk de JavaScript más sus props serializadas",
+      "No aparece",
+      "Como el código fuente del componente"
+    ],
+    answer: 1,
+    why: "El payload describe dónde va el componente y con qué props; el navegador descarga el chunk y lo ejecuta."
+  },
+  {
+    question: "¿Se ejecuta el render de un Client Component en el servidor?",
+    options: [
+      "Nunca",
+      "Sí: se prerenderiza a HTML; sus efectos y handlers solo corren en el navegador",
+      "Solo si usa 'use server'",
+      "Solo en desarrollo"
+    ],
+    answer: 1,
+    why: "Los Client Components forman parte del HTML inicial; después se hidratan."
+  }
+]} />

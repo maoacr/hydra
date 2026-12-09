@@ -1,0 +1,110 @@
+Una app de Next.js arranca como un documento HTML y desde ahí se comporta como una SPA: las navegaciones no recargan la página. Que además sean **instantáneas** depende de dos mecanismos: el prefetch y la caché del cliente.
+
+## `<Link>` y la navegación suave
+
+`<Link>` (de `next/link`) renderiza un `<a>` real (funciona sin JavaScript y es accesible) y, cuando JavaScript está disponible, intercepta el clic para hacer una navegación cliente:
+
+- Pide solo el **RSC payload** de los segmentos que cambian.
+- Conserva layouts compartidos y su estado.
+- Conserva el estado de React y del navegador (scroll de elementos no afectados, foco donde aplica).
+
+Para navegar desde código existe `useRouter()` de `next/navigation` (`push`, `replace`, `back`, `refresh`, `prefetch`), solo en Client Components. En el servidor se usa `redirect()`.
+
+## Prefetch con Partial Prefetching
+
+Con `partialPrefetching: true` (activado por defecto en apps nuevas, y en Hydra), las navegaciones avanzan en **etapas**:
+
+1. Un `<Link>` por defecto, al entrar en el viewport, prefetchea el **App Shell** de su destino: la parte de la ruta que no depende de la URL.
+2. Un `<Link prefetch={true}>` además prefetchea el contenido **cacheado que depende de la URL** del enlace (`params`, `searchParams`). Cuesta una invocación del servidor por enlace.
+3. Al hacer clic, la navegación renderiza el resto: lo que es de petición.
+
+```tsx
+<Link href="/productos">Catálogo</Link>                      {/* App Shell */}
+<Link href="/productos/42" prefetch={true}>Ficha 42</Link>   {/* + contenido de /42 */}
+<Link href="/admin" prefetch={false}>Admin</Link>            {/* sin prefetch */}
+```
+
+<Callout kind="nota" title="El prefetch solo ocurre en producción">
+En `next dev` el prefetch no se ejecuta como en producción. Para observarlo, usa `npm run build && npm run start` y mira la pestaña Network mientras haces scroll por una lista de enlaces.
+</Callout>
+
+### Diferir trabajo hasta la navegación: `navigation()`
+
+Para contenido costoso que no quieres incluir en el App Shell ni en prefetches, `await navigation()` (de `next/cache`) aplaza todo lo que está debajo hasta que el usuario realmente navega, mostrando el fallback del `<Suspense>` más cercano en lo prefetcheado. Requiere Cache Components.
+
+## La caché del cliente
+
+Lo que el router recibe (por prefetch o navegación) se guarda en memoria del navegador. Cuánto tiempo se considera fresco depende del `stale` del perfil de `cacheLife` de cada pieza (mínimo de 30 s para que un prefetch siga siendo útil cuando el usuario haga clic). Pasado ese tiempo, el router vuelve a consultar al servidor en la siguiente navegación.
+
+Las mutaciones invalidan esa caché de forma diferente según la función que uses en la Server Action:
+
+| Función | Efecto en la caché del cliente |
+| --- | --- |
+| `updateTag`, `revalidatePath`, `revalidateTag` con perfil que resuelve a `expire: 0` | Limpia rutas prefetcheadas y las del historial atrás/adelante |
+| `refresh()` | Limpia las del historial; conserva los prefetches |
+| `revalidateTag(tag, 'max')` | No la toca |
+
+## Feedback durante la navegación
+
+Si la siguiente ruta tiene partes de petición, el usuario verá su App Shell con fallbacks al instante. Para feedback más fino en el propio enlace existe `useLinkStatus()`, un hook que se usa en un componente **hijo** de `<Link>` y devuelve `{ pending }`:
+
+```tsx title="components/indicador.tsx"
+"use client";
+import { useLinkStatus } from "next/link";
+
+export function Indicador() {
+  const { pending } = useLinkStatus();
+  return <span aria-hidden className={pending ? "opacity-100" : "opacity-0"}>…</span>;
+}
+```
+
+```tsx
+<Link href="/informe">
+  Informe <Indicador />
+</Link>
+```
+
+## Navegaciones que no son instantáneas: diagnóstico
+
+Si un clic tarda, casi siempre es una de estas causas:
+
+1. La ruta destino lee datos de petición **fuera** de `<Suspense>` en un nivel alto (no hay nada que mostrar antes de que termine). Next.js 16 valida esto también en navegaciones y te avisa en desarrollo.
+2. El enlace no estaba en el viewport (no se prefetcheó) o tiene `prefetch={false}`.
+3. Estás en `next dev`.
+4. Un `<Suspense>` que cubría la visita directa no está presente en la transición (por ejemplo, porque está en un layout que no cambia). La guía *Instant navigation* tiene herramientas para inspeccionarlo.
+
+<Quiz items={[
+  {
+    question: "Con Partial Prefetching, ¿qué prefetchea un <Link> sin props adicionales?",
+    options: [
+      "Nada",
+      "El App Shell de la ruta destino",
+      "La página completa incluidos datos de usuario",
+      "Solo los chunks de JavaScript"
+    ],
+    answer: 1,
+    why: "El App Shell es lo que no depende de la URL; prefetch={true} añade el contenido cacheado dependiente de la URL."
+  },
+  {
+    question: "¿Dónde puedes usar useLinkStatus()?",
+    options: [
+      "En cualquier Server Component",
+      "En un Client Component renderizado dentro de un <Link>",
+      "En el layout raíz",
+      "En un Route Handler"
+    ],
+    answer: 1,
+    why: "El hook lee el estado del Link ancestro más cercano."
+  },
+  {
+    question: "Tras una Server Action llamas a revalidateTag('posts', 'max'). ¿Qué pasa con la caché del router en el navegador?",
+    options: [
+      "Se vacía por completo",
+      "No cambia",
+      "Se limpian solo los prefetches",
+      "Se recarga la página"
+    ],
+    answer: 1,
+    why: "Con un perfil de expire distinto de cero, revalidateTag deja intacta la caché del cliente."
+  }
+]} />

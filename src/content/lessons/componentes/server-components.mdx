@@ -1,0 +1,142 @@
+En el App Router, **todo componente es Server Component por defecto**. No es una optimización opcional: es el modelo. Un Server Component se ejecuta solo en el servidor (en el build o en la petición), su código nunca llega al navegador y su resultado viaja como parte del RSC payload.
+
+## Qué puede y qué no puede hacer
+
+<Columns>
+<Column title="Puede">
+
+- Ser `async` y hacer `await` directamente en el cuerpo.
+- Acceder a la base de datos, al sistema de archivos y a secretos.
+- Importar librerías pesadas (markdown, fechas, resaltado de código) **sin coste de bundle**.
+- Renderizar Client Components y pasarles props serializables.
+- Recibir Client Components como `children`.
+
+</Column>
+<Column title="No puede">
+
+- Usar estado ni efectos (`useState`, `useEffect`, `useReducer`).
+- Usar event handlers (`onClick`) ni APIs del navegador.
+- Usar Context de React como proveedor o consumidor.
+- Ser importado desde un archivo `"use client"` (allí se convertiría en Client Component).
+
+</Column>
+</Columns>
+
+La razón de fondo de la columna derecha es una sola: **un Server Component se ejecuta una vez y su resultado se congela** en el payload. No hay instancia viva en el navegador sobre la que un estado o un efecto pudieran actuar.
+
+## Componentes asíncronos: datos donde se usan
+
+```tsx title="app/pedidos/page.tsx"
+import { db } from "@/lib/db";
+
+export default async function Pedidos() {
+  const pedidos = await db.pedido.findMany({ orderBy: { fecha: "desc" }, take: 20 });
+  return (
+    <ul>
+      {pedidos.map((p) => (
+        <li key={p.id}>
+          {p.cliente} · {formatearMoneda(p.total)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+```
+
+No hay `useEffect`, ni estado de carga, ni endpoint intermedio. El estado de carga se expresa con `<Suspense>` **fuera** del componente, y el error con un error boundary. El componente solo describe el caso feliz.
+
+## Lo que esto le hace al bundle
+
+Si `formatearMoneda` viene de una librería de 60 KB, en un Server Component esos 60 KB se quedan en el servidor. El navegador recibe el texto ya formateado. Lo mismo con un parser de markdown, un resaltador de sintaxis o un SDK de base de datos.
+
+<Callout kind="nota" title="Hydra lo hace en este momento">
+El código resaltado de esta lección se genera con Shiki durante la compilación del MDX. Ningún byte del resaltador llega a tu navegador: recibes HTML con colores ya aplicados.
+</Callout>
+
+## Proteger código de servidor: `server-only`
+
+El riesgo inverso es importar sin querer un módulo de servidor (con secretos o acceso a base de datos) desde un Client Component. Si el módulo usa una variable de entorno sin prefijo `NEXT_PUBLIC_`, en el cliente simplemente valdrá `undefined`, lo cual es un bug silencioso. Para convertirlo en un error de build:
+
+```ts title="lib/data.ts"
+import "server-only"; // npm i server-only
+
+export async function getUsuario(id: string) {
+  const res = await fetch(`https://api.interna/usuarios/${id}`, {
+    headers: { authorization: process.env.API_KEY! },
+  });
+  return res.json();
+}
+```
+
+Ahora cualquier import desde un archivo cliente rompe el build con un mensaje claro. Existe el paquete simétrico `client-only` para código que depende de `window`.
+
+## Composición: Server dentro de Client vía `children`
+
+Un Client Component no puede **importar** un Server Component, pero sí puede **recibirlo** como prop. El Server Component se renderiza en el servidor y llega al cliente como resultado ya renderizado:
+
+```tsx title="app/page.tsx"
+import { Pestanas } from "./pestanas"; // "use client"
+import { Resumen } from "./resumen";   // Server Component async
+
+export default function Page() {
+  return (
+    <Pestanas>
+      <Resumen /> {/* se renderiza en el servidor; Pestanas solo decide si lo muestra */}
+    </Pestanas>
+  );
+}
+```
+
+Este es el patrón más importante para mantener el bundle pequeño: la interactividad (abrir, cerrar, pestañas) en una capa cliente delgada; el contenido, en el servidor.
+
+## Datos compartidos sin prop drilling: `React.cache`
+
+Si el layout y la página necesitan el mismo usuario, no hace falta subirlo a un ancestro común. Cada uno llama a la función, y `cache` de React deduplica la llamada **dentro de una misma petición**:
+
+```ts title="lib/usuario.ts"
+import { cache } from "react";
+import "server-only";
+
+export const getUsuarioActual = cache(async () => {
+  const sesion = await getSesion();
+  return db.usuario.findUnique({ where: { id: sesion.userId } });
+});
+```
+
+Las peticiones `fetch` con la misma URL y opciones también se deduplican automáticamente durante un render (memoización de peticiones). `React.cache` extiende esa garantía a cualquier función: ORMs, SDKs, cálculos.
+
+<Quiz items={[
+  {
+    question: "¿Por qué un Server Component no puede usar useState?",
+    options: [
+      "Por una limitación temporal de React 19",
+      "Porque se ejecuta una vez y su resultado se serializa; no hay instancia viva en el navegador",
+      "Porque useState solo funciona en archivos .jsx",
+      "Sí puede, si es async"
+    ],
+    answer: 1,
+    why: "El estado necesita una instancia que se re-renderice; el Server Component solo produce un resultado."
+  },
+  {
+    question: "Un Client Component necesita mostrar dentro un bloque que obtiene datos de la base de datos. ¿Cómo lo compones?",
+    options: [
+      "Importar el Server Component dentro del archivo 'use client'",
+      "Pasar el Server Component como children (u otra prop) desde un Server Component padre",
+      "Convertir el bloque en Client Component con useEffect",
+      "Usar 'use server' en el Client Component"
+    ],
+    answer: 1,
+    why: "El padre servidor renderiza ambos; el Client Component recibe el resultado ya renderizado como prop."
+  },
+  {
+    question: "¿Qué garantiza el paquete server-only?",
+    options: [
+      "Que el módulo se ejecute en el Edge",
+      "Que importar ese módulo desde código cliente rompa el build",
+      "Que las variables de entorno se encripten",
+      "Que el módulo se cachee"
+    ],
+    answer: 1,
+    why: "Convierte un bug silencioso (secretos undefined en el cliente) en un error de compilación."
+  }
+]} />

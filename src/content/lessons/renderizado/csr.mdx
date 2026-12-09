@@ -1,0 +1,148 @@
+En **Client-Side Rendering** el servidor entrega HTML sin el contenido que importa, y el navegador lo construye después: descarga JavaScript, monta React, pide los datos y pinta. Es el modelo de una SPA creada con Vite o Create React App.
+
+En Next.js el CSR no es un modo de la aplicación, es una decisión **por componente**. Un Client Component que obtiene datos en el navegador convive con Server Components en la misma página. La pregunta no es "¿uso CSR?", sino "¿qué fragmento justifica pagar este costo?".
+
+<Timeline pattern="csr" />
+
+## Cómo se escribe
+
+El patrón robusto tiene dos piezas: un **Route Handler** que expone los datos como HTTP y un **Client Component** que los consume. Separar ambas cosas permite cachear, autenticar y testear el endpoint de forma independiente.
+
+```ts title="app/api/lab/reloj/route.ts"
+import { connection } from "next/server";
+
+// Con Cache Components, un GET se prerenderiza igual que una página.
+// connection() lo marca como dependiente de la petición: se ejecuta cada vez.
+export async function GET() {
+  await connection();
+  return Response.json({ generatedAt: new Date().toISOString() });
+}
+```
+
+```tsx title="app/lab/csr/reloj-cliente.tsx" {1,7-18}
+"use client";
+
+import { useEffect, useState } from "react";
+
+export function RelojCliente() {
+  const [state, setState] = useState<State>({ status: "loading" });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/lab/reloj", { signal: controller.signal, cache: "no-store" })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => setState({ status: "ready", data }))
+      .catch((error) => {
+        if (error.name !== "AbortError") setState({ status: "error", error });
+      });
+    return () => controller.abort();
+  }, []);
+  // …render según state.status
+}
+```
+
+Fíjate en tres detalles que separan código de producción de un ejemplo de tutorial:
+
+- **`AbortController`**: en desarrollo, Strict Mode monta, desmonta y vuelve a montar el efecto. Sin abortar, tendrías dos peticiones y una posible condición de carrera.
+- **Estado como unión discriminada** (`loading | ready | error`) en lugar de tres `useState` sueltos que pueden quedar en combinaciones imposibles.
+- **`res.ok`**: `fetch` no rechaza la promesa con un 500; hay que comprobarlo a mano.
+
+<Callout kind="produccion" title="No reinventes la caché del cliente">
+Para cualquier cosa más allá de un fetch puntual (deduplicación, revalidación al enfocar la pestaña, reintentos, paginación) la documentación oficial recomienda una librería: **SWR** o **TanStack Query**. Ambas tienen guía propia en *Client-side data fetching*.
+</Callout>
+
+## La variante moderna: iniciar en el servidor, leer en el cliente
+
+Si el dato no depende de algo que solo exista en el navegador, puedes **iniciar** la petición en un Server Component y pasar la promesa sin esperarla. El Client Component la lee con `use()` de React dentro de un `<Suspense>`:
+
+```tsx title="app/dashboard/page.tsx"
+import { Suspense } from "react";
+import { Stats } from "./stats";
+
+export default function Page() {
+  const statsPromise = getStats(); // sin await: arranca ya, no bloquea
+  return (
+    <Suspense fallback={<p>Cargando…</p>}>
+      <Stats statsPromise={statsPromise} />
+    </Suspense>
+  );
+}
+```
+
+```tsx title="app/dashboard/stats.tsx"
+"use client";
+import { use } from "react";
+
+export function Stats({ statsPromise }: { statsPromise: Promise<Stats> }) {
+  const stats = use(statsPromise);
+  return <Chart data={stats} />; // interactivo, pero sin cascada HTML → JS → datos
+}
+```
+
+Así conservas la interactividad del cliente sin pagar el viaje extra: la petición sale del servidor al mismo tiempo que el HTML.
+
+## Cuándo sí es la elección correcta
+
+- Datos que **solo existen en el navegador**: geolocalización, `localStorage`, tamaño de ventana, permisos.
+- UI muy interactiva detrás de una acción del usuario: autocompletado, filtros en vivo, editores.
+- Datos en tiempo real (WebSockets, polling) donde el HTML inicial envejece en segundos.
+- Zonas detrás de login que no necesitan SEO y ya tienen un shell estático.
+
+Y cuándo no: contenido que debe indexarse, contenido que define el LCP de la página, o datos que el servidor podría obtener más cerca de la base de datos.
+
+<Callout kind="cuidado" title="El falso CSR">
+Marcar con `"use client"` un componente **no** lo excluye del HTML inicial: los Client Components también se prerenderizan en el servidor y luego se hidratan. Lo que hace que el contenido sea CSR es que **los datos** se obtengan en un efecto. Si necesitas que un componente no se renderice en el servidor en absoluto (por ejemplo, usa `window` al importarse), usa `next/dynamic` con `ssr: false` desde un Client Component.
+</Callout>
+
+## Cómo comprobarlo
+
+Abre el laboratorio, luego `view-source:` de la página. Verás el título y el fallback "Pidiendo la hora al servidor…", pero no la hora. Ese es el sello inequívoco del CSR: **el dato no está en el HTML**.
+
+<LabLink slug="csr" />
+
+<Challenge title="Convierte el reloj a polling y luego a SWR">
+
+1. En `src/app/lab/csr/reloj-cliente.tsx`, añade un `setInterval` que vuelva a pedir la hora cada 5 s. Limpia el intervalo y el AbortController en el cleanup.
+2. Instala `swr` y reemplaza el efecto por `useSWR("/api/lab/reloj", fetcher, { refreshInterval: 5000 })`. Compara cuántas líneas desaparecen.
+3. Abre dos pestañas y observa la revalidación al volver el foco (`revalidateOnFocus`).
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Un Client Component muestra datos que obtiene en useEffect. ¿Qué contiene el HTML inicial?",
+    options: [
+      "Nada: los Client Components no se renderizan en el servidor",
+      "El componente con su estado inicial (por ejemplo, un fallback), pero no los datos",
+      "Los datos, porque Next.js ejecuta useEffect en el servidor",
+      "Depende de si la ruta es estática"
+    ],
+    answer: 1,
+    why: "Los Client Components se prerenderizan; los efectos no se ejecutan en el servidor, así que el HTML lleva el estado inicial."
+  },
+  {
+    question: "¿Por qué abortar el fetch en el cleanup del efecto?",
+    options: [
+      "Porque fetch no funciona sin AbortController",
+      "Para evitar actualizar estado de un componente desmontado y carreras entre peticiones, incluido el doble montaje de Strict Mode",
+      "Para que Next.js cachee la respuesta",
+      "Es obligatorio en Route Handlers"
+    ],
+    answer: 1,
+    why: "El cleanup cancela peticiones obsoletas; en desarrollo Strict Mode monta el efecto dos veces y lo hace evidente."
+  },
+  {
+    question: "Quieres un gráfico interactivo con datos que el servidor ya puede obtener. ¿Qué evita la cascada HTML → JS → datos?",
+    options: [
+      "Mover el fetch a un useLayoutEffect",
+      "Iniciar la promesa en un Server Component y leerla con use() en el Client Component",
+      "Marcar la página con 'use client'",
+      "Usar next/dynamic con ssr: false"
+    ],
+    answer: 1,
+    why: "La petición arranca en el servidor junto con el render; el cliente solo espera a que la promesa se resuelva por streaming."
+  }
+]} />

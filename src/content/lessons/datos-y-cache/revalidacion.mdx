@@ -1,0 +1,117 @@
+Cachear es fácil; lo difícil es **dejar de servir lo viejo en el momento correcto**. Next.js ofrece dos estrategias complementarias: por tiempo (`cacheLife`) y bajo demanda (cinco funciones con matices importantes).
+
+## Por tiempo: ya lo conoces
+
+`cacheLife` define `stale`, `revalidate` y `expire` (repásalos en la lección de ISR). Es la estrategia adecuada cuando el dato cambia con una frecuencia razonablemente predecible y no tienes un evento que avise del cambio.
+
+Cuando sí tienes ese evento (un editor publica, un usuario guarda), la combinación recomendada es **vida larga + invalidación por etiqueta**: `cacheLife('max')` mantiene el contenido en el shell y lo regeneras solo cuando cambia de verdad.
+
+## Las funciones de invalidación
+
+| Función | Dónde se puede llamar | Qué hace en el servidor | Qué ve el usuario que llama |
+| --- | --- | --- | --- |
+| `revalidateTag(tag, 'max')` | Server Actions, Route Handlers | Marca como stale; regenera en segundo plano | Aún puede ver lo viejo |
+| `updateTag(tag)` | Solo Server Actions | Expira de inmediato | Ve su cambio (*read-your-own-writes*) |
+| `revalidatePath(path)` | Server Actions, Route Handlers | Invalida todo lo cacheado de esa ruta | Depende del contexto |
+| `refresh()` | Solo Server Actions | **No toca** la caché del servidor; vuelve a ejecutar lo dinámico de la ruta actual | Ve datos dinámicos frescos |
+| `router.refresh()` | Client Components | Pide de nuevo el RSC payload de la ruta actual | Ídem, desde el cliente |
+
+### `revalidateTag` con perfil
+
+El segundo argumento es un perfil de `cacheLife` y determina **cuánto tiempo puede seguir sirviéndose lo viejo** mientras se regenera. `'max'` es la recomendación por defecto. Si el perfil resuelve a `expire: 0` (por ejemplo `{ expire: 0 }`), la siguiente petición espera al contenido nuevo.
+
+```ts title="app/api/webhooks/cms/route.ts"
+import { revalidateTag } from "next/cache";
+
+export async function POST(request: Request) {
+  const { tipo, slug } = await request.json();
+  if (tipo === "post.publicado") {
+    revalidateTag("posts", "max");        // listados
+    revalidateTag(`post-${slug}`, "max"); // la ficha concreta
+  }
+  return Response.json({ revalidado: true });
+}
+```
+
+### `updateTag` para formularios
+
+```ts title="app/posts/actions.ts"
+"use server";
+
+import { updateTag } from "next/cache";
+import { redirect } from "next/navigation";
+
+export async function crearPost(formData: FormData) {
+  const post = await db.post.create({
+    data: { titulo: String(formData.get("titulo")) },
+  });
+  updateTag("posts");          // expira ya: el listado incluirá el nuevo post
+  redirect(`/posts/${post.id}`);
+}
+```
+
+Si aquí usaras `revalidateTag("posts", "max")`, el autor podría ser redirigido a un listado donde su post todavía no aparece. Es exactamente el escenario que `updateTag` resuelve.
+
+### `revalidatePath`: el martillo
+
+Invalida todo lo cacheado asociado a una ruta sin que sepas qué etiquetas usa. Útil en migraciones o cuando no controlas el etiquetado, pero tiende a invalidar de más. La documentación recomienda preferir etiquetas cuando sea posible.
+
+### `refresh()`: lo dinámico, no lo cacheado
+
+`refresh()` vuelve a ejecutar el trabajo dinámico de la ruta actual **sin invalidar** cachés del servidor. Es la opción correcta cuando la mutación solo afecta a datos que ya se leen sin caché (el carrito, un contador en vivo) y no quieres pagar la regeneración de nada cacheado.
+
+## Efecto sobre la caché del cliente
+
+| Llamada desde una Server Action | Caché del router en el navegador |
+| --- | --- |
+| `updateTag`, `revalidatePath`, `revalidateTag` con `expire: 0` | Limpia prefetches y páginas del historial |
+| `refresh()` | Limpia páginas del historial; conserva prefetches |
+| `revalidateTag(tag, 'max')` | Sin cambios |
+
+## Etiquetado: una estrategia que escala
+
+Piensa las etiquetas como un índice invertido de dependencias:
+
+- **Por colección**: `posts`, `productos`. Para listados.
+- **Por entidad**: `post-123`, `producto-abc`. Para fichas.
+- **Por relación**: `autor-7-posts`. Para vistas filtradas.
+
+Cuando cambia una entidad, invalidas su etiqueta de entidad y la de su colección. Nada más.
+
+<LabLink slug="isr">El laboratorio tiene botones para revalidateTag, updateTag y refresh sobre el mismo bloque: compara qué ves tras cada uno.</LabLink>
+
+<Quiz items={[
+  {
+    question: "¿Desde dónde puedes llamar a updateTag?",
+    options: [
+      "Server Actions y Route Handlers",
+      "Solo Server Actions",
+      "Cualquier Server Component",
+      "Client Components"
+    ],
+    answer: 1,
+    why: "updateTag está diseñado para read-your-own-writes tras una acción del usuario."
+  },
+  {
+    question: "Una mutación cambia datos que la página lee sin caché. Quieres que se vean sin regenerar nada cacheado. ¿Qué usas?",
+    options: [
+      "revalidatePath('/')",
+      "updateTag('todo')",
+      "refresh()",
+      "revalidateTag('todo', { expire: 0 })"
+    ],
+    answer: 2,
+    why: "refresh() reejecuta lo dinámico de la ruta sin tocar la caché del servidor."
+  },
+  {
+    question: "Un webhook de CMS llama a revalidateTag('posts', 'max'). El próximo visitante…",
+    options: [
+      "Espera a que se regenere",
+      "Recibe lo cacheado mientras se regenera en segundo plano",
+      "Recibe un 404",
+      "Ve la versión del build"
+    ],
+    answer: 1,
+    why: "Con 'max' se aplica stale-while-revalidate."
+  }
+]} />

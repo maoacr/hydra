@@ -1,0 +1,100 @@
+Esta lección reúne tres piezas que se suelen descubrir tarde: en qué entorno corre tu código de servidor, cómo hacer trabajo **después** de responder y cómo enganchar código al ciclo de vida del servidor.
+
+## Node.js y Edge
+
+Next.js tiene dos runtimes de servidor:
+
+| | Node.js (por defecto) | Edge |
+| --- | --- | --- |
+| APIs | Todas las de Node.js y npm | Subconjunto de APIs web (`fetch`, `Request`, `crypto` web…) |
+| Arranque | Más lento | Muy rápido |
+| Límites | Los de tu plataforma | Tamaño de código y APIs restringidos |
+| Cuándo | Casi siempre | Respuestas pequeñas y simples muy cerca del usuario |
+
+Para una ruta se elige con `export const runtime = "edge"` en el segmento. Con Cache Components y Proxy en Node.js por defecto, la mayoría de proyectos no necesita Edge: la ventaja de latencia que antes justificaba el Edge la aporta ahora el static shell servido desde CDN.
+
+## `after()`: trabajo que no debe retrasar la respuesta
+
+Analítica, logs, sincronizaciones, invalidaciones secundarias… Son cosas que deben ocurrir, pero el usuario no debería esperarlas. `after()` (de `next/server`) programa una función que se ejecuta **cuando la respuesta (o el prerender) ha terminado**:
+
+```ts title="app/lib/actions.ts"
+"use server";
+
+import { after } from "next/server";
+import { updateTag } from "next/cache";
+
+export async function publicar(formData: FormData) {
+  const post = await db.post.create({ data: parse(formData) });
+  updateTag("posts");
+
+  after(async () => {
+    await analytics.track("post_publicado", { id: post.id });
+    await notificarSuscriptores(post.id);
+  });
+
+  return { ok: true };
+}
+```
+
+Se puede usar en Server Components, Server Actions, Route Handlers y Proxy. Detalles a tener en cuenta:
+
+- Se ejecuta aunque la respuesta haya fallado o redirigido.
+- No es una Runtime API: no vuelve dinámica una ruta. En una página estática, el callback se ejecuta en el build o al revalidar.
+- Es *best-effort*: corre en el mismo proceso, no se reintenta y se detiene si se alcanza el `maxDuration` de la ruta.
+- Dentro de un `after` llamado desde una Server Action o un Route Handler puedes usar `cookies()` y `headers()`; desde un Server Component, no (lee los valores antes y captúralos).
+- En serverless, la plataforma debe mantener viva la función hasta que termine (Next.js usa `waitUntil` donde está disponible). Para trabajo largo o crítico, la guía *Background Jobs* recomienda una cola.
+
+## `instrumentation.ts`: el ciclo de vida del servidor
+
+Un archivo `instrumentation.ts` en la raíz (o en `src/`) exporta `register()`, que se ejecuta **una vez** cuando arranca una instancia del servidor, antes de atender peticiones. Es el lugar para inicializar OpenTelemetry, conectar un APM o registrar handlers globales:
+
+```ts title="instrumentation.ts"
+export async function register() {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    await import("./instrumentation.node"); // SDK de OpenTelemetry, etc.
+  }
+}
+
+import type { Instrumentation } from "next";
+
+export const onRequestError: Instrumentation.onRequestError = async (error, request, context) => {
+  // errores de render, Server Actions, Route Handlers y Proxy, con la ruta y el tipo
+  await reportarError(error, { path: request.path, method: request.method, route: context.routePath });
+};
+```
+
+`onRequestError` te da un único punto para enviar al observability stack todos los errores capturados por Next.js en el servidor. Existe también `instrumentation-client.ts` para inicializar analítica o monitoreo en el navegador antes de que la app sea interactiva.
+
+## Variables de entorno, en una tabla
+
+| Variable | Visible en | Momento |
+| --- | --- | --- |
+| `SECRETO=…` | Solo servidor | Leída en tiempo de ejecución |
+| `NEXT_PUBLIC_X=…` | Servidor y cliente | **Incrustada en el bundle en el build** |
+
+Lo segundo sorprende a menudo: cambiar una `NEXT_PUBLIC_*` en el hosting no tiene efecto hasta el siguiente build. Si necesitas configuración de cliente que cambie sin rebuild, léela en el servidor y pásala como prop.
+
+<Quiz items={[
+  {
+    question: "¿Cuándo se ejecuta la función pasada a after()?",
+    options: [
+      "Antes de renderizar",
+      "Después de que la respuesta o el prerender terminan",
+      "En el siguiente build",
+      "En el navegador"
+    ],
+    answer: 1,
+    why: "after() programa trabajo que no debe bloquear la respuesta."
+  },
+  {
+    question: "Cambias NEXT_PUBLIC_API_URL en el panel del hosting sin redeploy. ¿Qué ve el cliente?",
+    options: [
+      "El nuevo valor de inmediato",
+      "El valor antiguo: las variables NEXT_PUBLIC se incrustan en el build",
+      "undefined",
+      "Un error"
+    ],
+    answer: 1,
+    why: "Se reemplazan en el bundle durante el build."
+  }
+]} />

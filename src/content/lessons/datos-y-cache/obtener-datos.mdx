@@ -1,0 +1,155 @@
+En el App Router, obtener datos en el servidor es escribir `await` en un Server Component. La parte difícil no es la sintaxis: es la **forma** del grafo de peticiones. Una app lenta en Next.js casi nunca lo es por React; lo es por cascadas.
+
+## Con `fetch` o con lo que quieras
+
+```tsx
+// fetch nativo
+const res = await fetch("https://api.example.com/posts");
+const posts = await res.json();
+
+// ORM o cliente de base de datos
+const posts = await db.post.findMany();
+```
+
+Con Cache Components, **ningún** dato se cachea por defecto. Ni `fetch`, ni el ORM. Si quieres caché, la declaras con `'use cache'` (siguiente lección). Si no, el componente se renderiza en la petición y debe estar dentro de `<Suspense>`.
+
+<Callout kind="antes">
+En Next.js 14, `fetch` se cacheaba por defecto (`force-cache`), lo que generó mucha confusión. En 15 pasó a no cachearse por defecto. Con Cache Components la regla es uniforme: nada se cachea salvo que uses `'use cache'`.
+</Callout>
+
+## Cascada secuencial vs paralelo
+
+<Columns>
+<Column title="Cascada: tarda a + b + c">
+
+```tsx
+async function Perfil({ id }: { id: string }) {
+  const usuario = await getUsuario(id);   // 300 ms
+  const pedidos = await getPedidos(id);   // 500 ms
+  const favs = await getFavoritos(id);    // 400 ms
+  // total ≈ 1200 ms
+}
+```
+
+</Column>
+<Column title="Paralelo: tarda max(a, b, c)">
+
+```tsx
+async function Perfil({ id }: { id: string }) {
+  const [usuario, pedidos, favs] = await Promise.all([
+    getUsuario(id),
+    getPedidos(id),
+    getFavoritos(id),
+  ]);
+  // total ≈ 500 ms
+}
+```
+
+</Column>
+</Columns>
+
+La cascada solo está justificada cuando una petición **necesita** el resultado de otra (los pedidos de un usuario cuyo id sale de la sesión). Si son independientes, inícialas a la vez. Usa `Promise.allSettled` cuando un fallo parcial no deba tumbar todo.
+
+### Mejor aún: paralelo y con streaming
+
+`Promise.all` todavía espera al más lento antes de mostrar nada. Separar cada dato en su componente y su frontera permite mostrar cada uno cuando llega:
+
+```tsx
+export default function PerfilPage({ params }: PageProps<"/perfil/[id]">) {
+  return (
+    <>
+      <Suspense fallback={<CabeceraSkeleton />}>
+        <Cabecera params={params} />
+      </Suspense>
+      <Suspense fallback={<PedidosSkeleton />}>
+        <Pedidos params={params} />
+      </Suspense>
+    </>
+  );
+}
+```
+
+Los componentes hermanos dentro de fronteras distintas se renderizan de forma concurrente: es paralelismo sin `Promise.all`.
+
+## Cascadas ocultas entre padre e hijo
+
+```tsx
+async function Pagina() {
+  const usuario = await getUsuario();      // 1º
+  return <Recomendaciones userId={usuario.id} />;
+}
+
+async function Recomendaciones({ userId }: { userId: string }) {
+  const recs = await getRecomendaciones(userId); // 2º, empieza cuando el padre termina
+  return <Lista items={recs} />;
+}
+```
+
+Si la dependencia es real, no hay escapatoria (aunque puedes envolver al hijo en `<Suspense>` para no bloquear al resto). Si no lo es, inicia la petición del hijo antes: es el patrón de **preload**.
+
+```ts title="lib/recomendaciones.ts"
+import { cache } from "react";
+import "server-only";
+
+export const getRecomendaciones = cache(async (userId: string) => {
+  return db.recomendacion.findMany({ where: { userId } });
+});
+
+export const preloadRecomendaciones = (userId: string) => {
+  void getRecomendaciones(userId); // dispara sin esperar
+};
+```
+
+Llamas a `preloadRecomendaciones` en el padre lo antes posible; cuando el hijo llama a `getRecomendaciones` con el mismo argumento, `React.cache` le devuelve la promesa ya en curso.
+
+## Pasar promesas al cliente
+
+Como vimos en CSR, una promesa iniciada en el servidor puede pasarse sin `await` a un Client Component, que la lee con `use()` dentro de `<Suspense>`. Es la forma de tener datos del servidor en un componente interactivo sin cascada ni endpoint.
+
+## Seguridad: la capa de acceso a datos
+
+La guía *Data Security* recomienda concentrar el acceso a datos en un módulo (`lib/dal.ts`) marcado con `server-only`, que:
+
+- Verifica la sesión y la autorización **dentro** de cada función, no en la página.
+- Devuelve DTOs con los campos mínimos, nunca el registro completo del ORM.
+- Es el único lugar que conoce las credenciales.
+
+Así, ningún componente puede filtrar datos por descuido: lo que la DAL no devuelve, no existe para la UI.
+
+<LabLink slug="streaming">El laboratorio de streaming tiene un modo cascada: compara el tiempo total con el modo paralelo.</LabLink>
+
+<Quiz items={[
+  {
+    question: "Con Cache Components, ¿un fetch() en un Server Component se cachea por defecto?",
+    options: [
+      "Sí, con force-cache",
+      "No; si quieres caché usas 'use cache'",
+      "Solo los GET",
+      "Solo en producción"
+    ],
+    answer: 1,
+    why: "La caché es siempre explícita en este modelo."
+  },
+  {
+    question: "¿Qué hace el patrón preload con React.cache?",
+    options: [
+      "Cachea el resultado entre peticiones de distintos usuarios",
+      "Inicia una petición antes y permite que otro componente reutilice la misma promesa dentro del mismo render",
+      "Descarga JavaScript por adelantado",
+      "Prefetchea rutas"
+    ],
+    answer: 1,
+    why: "React.cache memoiza por argumentos durante una petición; preload arranca la promesa para eliminar la cascada."
+  },
+  {
+    question: "Tres datos independientes de 200, 900 y 400 ms en componentes hermanos con su propio Suspense. ¿Cuándo aparece el de 400 ms?",
+    options: [
+      "A los 1500 ms",
+      "A los 900 ms",
+      "A los ~400 ms",
+      "A los 600 ms"
+    ],
+    answer: 2,
+    why: "Cada frontera se resuelve de forma independiente y concurrente."
+  }
+]} />

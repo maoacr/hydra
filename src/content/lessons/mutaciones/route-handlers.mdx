@@ -1,0 +1,93 @@
+Un **Route Handler** es un archivo `route.ts` que exporta funciones con nombre de método HTTP. Es la API "de toda la vida" dentro del App Router, construida sobre las APIs web estándar `Request` y `Response`.
+
+```ts title="app/api/productos/route.ts"
+import type { NextRequest } from "next/server";
+
+export async function GET(request: NextRequest) {
+  const q = request.nextUrl.searchParams.get("q") ?? "";
+  const productos = await buscarProductos(q);
+  return Response.json(productos);
+}
+
+export async function POST(request: Request) {
+  const body = await request.json();
+  const creado = await crearProducto(body);
+  return Response.json(creado, { status: 201 });
+}
+```
+
+Métodos soportados: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` y `OPTIONS`. Uno no implementado responde `405`. Un `route.ts` no puede coexistir con un `page.tsx` en el mismo segmento.
+
+## Parámetros dinámicos y tipos generados
+
+```ts title="app/api/productos/[id]/route.ts"
+export async function GET(_req: Request, ctx: RouteContext<"/api/productos/[id]">) {
+  const { id } = await ctx.params;
+  const producto = await getProducto(id);
+  if (!producto) return new Response("No encontrado", { status: 404 });
+  return Response.json(producto);
+}
+```
+
+`RouteContext` es el equivalente de `PageProps` para Route Handlers: se genera a partir de tus rutas.
+
+## `GET` con Cache Components: se prerenderiza como una página
+
+Con Cache Components, los `GET` siguen el **mismo modelo de prerender que las páginas**. Un `GET` que no accede a nada dinámico se prerenderiza en el build. Si debe ejecutarse en cada petición, usas una Runtime API o `connection()`:
+
+```ts title="app/api/lab/reloj/route.ts"
+import { connection } from "next/server";
+
+export async function GET() {
+  await connection(); // por petición
+  return Response.json({ generatedAt: new Date().toISOString() });
+}
+```
+
+Y si quieres que se cachee con revalidación, extraes el trabajo a una función con `'use cache'` + `cacheLife` y la llamas desde el handler. Los otros métodos (`POST`, etc.) nunca se cachean.
+
+## ¿Route Handler o Server Action?
+
+| Necesitas… | Usa |
+| --- | --- |
+| Una mutación disparada desde tu propia UI | Server Action |
+| Un endpoint para terceros (webhook, app móvil, integración) | Route Handler |
+| Controlar método, cabeceras, status, CORS | Route Handler |
+| Devolver algo que no es UI (JSON, CSV, un archivo, un stream) | Route Handler |
+| Obtener datos para tu propia UI renderizada en el servidor | Ninguno: un Server Component o una función de datos |
+| Datos para un Client Component con SWR/TanStack Query | Route Handler |
+
+<Callout kind="cuidado" title="El anti-patrón del endpoint interno">
+No llames a tu propio Route Handler con `fetch("/api/...")` desde un Server Component. Es un viaje HTTP innecesario dentro del mismo servidor (y en el build ni siquiera hay servidor escuchando). Importa directamente la función que usa el handler.
+</Callout>
+
+## Backend for Frontend
+
+La guía *Backend for Frontend* describe a Next.js como capa intermedia entre tu UI y tus servicios: Route Handlers que agregan varias APIs, ocultan credenciales, normalizan respuestas y aplican rate limiting; y `proxy.ts` para reescrituras o cabeceras transversales. Es un uso legítimo, pero no sustituye a un backend cuando la lógica de negocio es compleja o la consumen muchos clientes.
+
+<LabLink slug="csr">El laboratorio de CSR consume un Route Handler que se ejecuta en cada petición.</LabLink>
+
+<Quiz items={[
+  {
+    question: "Con Cache Components, un GET que devuelve un JSON fijo sin leer nada de la petición…",
+    options: [
+      "Se ejecuta en cada petición",
+      "Se prerenderiza en el build",
+      "Da error",
+      "Se cachea solo en el navegador"
+    ],
+    answer: 1,
+    why: "Los GET siguen el mismo modelo que las páginas: lo predecible se prerenderiza."
+  },
+  {
+    question: "Un Server Component necesita la lista de productos. ¿Cuál es la mejor opción?",
+    options: [
+      "fetch('/api/productos') a tu propio Route Handler",
+      "Importar y llamar la función de datos directamente",
+      "Una Server Action",
+      "Un Client Component con SWR"
+    ],
+    answer: 1,
+    why: "Llamar a tu propio endpoint desde el servidor añade un viaje HTTP sin ninguna ventaja."
+  }
+]} />

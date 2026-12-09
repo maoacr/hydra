@@ -1,0 +1,109 @@
+Imágenes y fuentes son, en la mayoría de sitios, los dos mayores responsables de un LCP lento y de los saltos de layout (CLS). Next.js incluye dos componentes que resuelven ambos problemas por defecto, siempre que los uses con intención.
+
+## `next/image`
+
+```tsx
+import Image from "next/image";
+import portada from "./portada.jpg"; // import estático: ancho, alto y blur automáticos
+
+export function Hero() {
+  return (
+    <Image
+      src={portada}
+      alt="Equipo revisando el tablero de métricas"
+      placeholder="blur"
+      preload
+      sizes="(min-width: 1024px) 60vw, 100vw"
+    />
+  );
+}
+```
+
+Lo que hace por ti:
+
+- **Tamaños correctos**: genera variantes y un `srcset`; el navegador descarga la más pequeña que sirve.
+- **Formatos modernos** (WebP/AVIF) según lo que soporte el navegador.
+- **Sin layout shift**: reserva el espacio con `width`/`height` (o con el import estático).
+- **Lazy loading** nativo para las imágenes fuera de la pantalla inicial.
+
+Decisiones que siguen siendo tuyas:
+
+| Prop | Cuándo |
+| --- | --- |
+| `sizes` | Siempre que la imagen no ocupe un ancho fijo. Sin él, el navegador asume `100vw` y descarga de más |
+| `preload` | Solo para la imagen del LCP (la grande de la primera pantalla). Sustituye al antiguo `priority` |
+| `fill` | Cuando el tamaño lo dicta el contenedor (que debe tener `position: relative`) |
+| `quality` | Ajusta el compromiso calidad/peso. Desde Next.js 16 los valores permitidos deben declararse en `images.qualities`; uno fuera de la lista se ajusta al más cercano |
+
+Las imágenes remotas requieren declarar sus orígenes en `images.remotePatterns` de `next.config.ts`: es una medida de seguridad para que tu optimizador no sirva imágenes de cualquier dominio.
+
+<Callout kind="cuidado" title="Preload en todo es preload en nada">
+Marcar varias imágenes con `preload` hace que compitan por el ancho de banda inicial con la que de verdad importa. Una por página, la del LCP.
+</Callout>
+
+## `next/font`
+
+```ts title="app/fonts.ts"
+import { Inter } from "next/font/google";
+import localFont from "next/font/local";
+
+export const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-inter" });
+
+export const display = localFont({
+  src: "./ArchivoExpanded.woff2",
+  variable: "--font-display",
+});
+```
+
+```tsx title="app/layout.tsx"
+import { inter, display } from "./fonts";
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html lang="es" className={`${inter.variable} ${display.variable}`}>
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+Lo que hace por ti:
+
+- **Auto-aloja** las fuentes de Google: se descargan en el build y se sirven desde tu dominio. Sin peticiones a Google desde el navegador del usuario (rendimiento y privacidad).
+- **Precarga** los archivos de fuente que usa cada ruta.
+- **Elimina el layout shift** generando una fuente de respaldo con métricas ajustadas (`size-adjust`) para que el cambio de fuente no mueva el texto.
+
+<Callout kind="nota" title="Cómo lo hace Hydra">
+Hydra usa paquetes de Fontsource en lugar de `next/font/google` para no depender de la red de Google durante el build (útil en CI con acceso restringido). Es un compromiso: se pierde el ajuste automático de métricas de `next/font`. Con acceso a red, `next/font` es la opción preferente.
+</Callout>
+
+## Cómo verificarlo
+
+1. Lighthouse o PageSpeed: LCP y CLS.
+2. DevTools → Network → Img: comprueba que el tamaño descargado es cercano al mostrado.
+3. DevTools → Performance → Layout Shifts: no debe haber desplazamientos al cargar fuentes o imágenes.
+
+<Quiz items={[
+  {
+    question: "Una imagen ocupa media pantalla en escritorio y toda en móvil, sin sizes. ¿Qué pasa?",
+    options: [
+      "Nada, Next.js lo calcula",
+      "El navegador asume 100vw y en escritorio descarga una variante más grande de lo necesario",
+      "No se muestra",
+      "Se carga en baja calidad"
+    ],
+    answer: 1,
+    why: "sizes le dice al navegador qué ancho ocupará la imagen para elegir del srcset."
+  },
+  {
+    question: "¿Cómo evita next/font el layout shift?",
+    options: [
+      "Bloqueando el render hasta cargar la fuente",
+      "Con una fuente de respaldo con métricas ajustadas a la fuente final",
+      "Usando solo fuentes del sistema",
+      "Con JavaScript"
+    ],
+    answer: 1,
+    why: "El respaldo ocupa el mismo espacio que la fuente final, así que el cambio no mueve el texto."
+  }
+]} />

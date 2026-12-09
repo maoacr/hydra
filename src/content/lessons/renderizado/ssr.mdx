@@ -1,0 +1,130 @@
+En **Server-Side Rendering** el HTML se genera en el servidor **para cada petición**. Es la respuesta correcta cuando el contenido depende de quién pide (cookies, cabeceras, sesión), de cómo lo pide (`searchParams`) o de cuándo lo pide (datos que no admiten estar viejos ni un segundo).
+
+<Timeline pattern="ssr" />
+
+La línea de tiempo muestra el costo esencial: **el servidor no puede responder hasta tener los datos**. Si una consulta tarda 800 ms, el TTFB es como mínimo 800 ms. El resto de este módulo trata, en el fondo, de cómo no pagar ese precio por toda la página.
+
+## Qué hace que algo sea "de petición"
+
+Con Cache Components, Next.js intenta prerenderizar todo. Un componente pasa a renderizarse en la petición cuando usa algo que solo existe en ese momento. La documentación las llama **Runtime APIs**:
+
+| API | Qué aporta | Import |
+| --- | --- | --- |
+| `cookies()` | Cookies de la petición | `next/headers` |
+| `headers()` | Cabeceras de la petición | `next/headers` |
+| `searchParams` | Query string (prop de `page`) | — |
+| `params` | Segmentos dinámicos no listados en `generateStaticParams` | — |
+| `connection()` | Nada: solo declara "esto debe esperar a una petición real" | `next/server` |
+
+A eso se suman las lecturas **no cacheadas** de datos (un `fetch` o una consulta a base de datos sin `'use cache'`) y los valores no deterministas (`Date.now()`, `Math.random()`, `crypto.randomUUID()`), que Next.js te obliga a decidir: ¿uno por petición o uno cacheado para todos?
+
+## Cómo se escribe hoy
+
+La regla operativa: **todo acceso a datos de petición va dentro de un `<Suspense>`**. El fallback se incorpora al static shell; el contenido se transmite cuando está listo.
+
+```tsx title="app/lab/ssr/page.tsx" {9-11,16-17}
+import { Suspense } from "react";
+import { headers } from "next/headers";
+import { connection } from "next/server";
+
+export default function Page() {
+  return (
+    <>
+      <h1>Laboratorio SSR</h1> {/* estático: entra al shell */}
+      <Suspense fallback={<RequestSkeleton />}>
+        <RequestReport />
+      </Suspense>
+    </>
+  );
+}
+
+async function RequestReport() {
+  await connection(); // esto se calcula en cada petición
+  const h = await headers();
+  return <p>Tu navegador: {h.get("user-agent")}</p>;
+}
+```
+
+<Callout kind="cuidado" title="El error que vas a ver">
+Si lees `headers()` o haces un `fetch` sin caché **fuera** de un `<Suspense>`, el overlay de desarrollo muestra el insight *blocking-route* y el build falla con *"Uncached data was accessed outside of &lt;Suspense&gt;"*. No es un bug: Next.js te obliga a decidir explícitamente qué parte de la página espera a la petición. Las tres salidas son: envolver en `<Suspense>`, cachear con `'use cache'`, o mover el acceso más abajo en el árbol.
+</Callout>
+
+### ¿Y si quiero que *toda* la página sea SSR?
+
+Puedes hacerlo con un `<Suspense>` en el layout o un `loading.tsx` en el segmento, pero piensa si de verdad lo quieres: normalmente hay un encabezado, una navegación o un título que no depende de la petición y que podría salir al instante. Bajar la lectura dinámica tanto como se pueda en el árbol es el patrón que el modelo premia, y lo verás en detalle en la lección de PPR.
+
+## `connection()`: SSR sin Runtime API
+
+A veces un componente no lee cookies ni cabeceras, pero igualmente debe ejecutarse por petición: un identificador único, la hora actual, una consulta a una base de datos con API síncrona. `await connection()` le dice a Next.js "no prerenderices lo que está debajo":
+
+```tsx
+import { connection } from "next/server";
+
+async function RequestId() {
+  await connection();
+  return <code>{crypto.randomUUID()}</code>; // distinto en cada petición
+}
+```
+
+Sin `connection()`, Next.js detecta `crypto.randomUUID()` durante el prerender y te pide decidir (insight *blocking-prerender-crypto*): o lo generas por petición, o lo cacheas con `'use cache'` para que todos vean el mismo valor.
+
+## Costos y cómo mitigarlos
+
+- **TTFB acoplado a la consulta más lenta** → envuelve cada fuente de datos lenta en su propio `<Suspense>` (streaming).
+- **Carga sobre el servidor en cada visita** → cachea lo que no dependa del usuario con `'use cache'` y pásale como argumento solo lo que sí dependa.
+- **Sin caché de CDN para el HTML completo** → con PPR, el shell sí se sirve desde CDN y solo los huecos llegan al origen.
+- **Cascadas en el servidor** → inicia en paralelo las consultas independientes (`Promise.all`, o promesas que se pasan sin `await`). Lo verás en *Obtener datos*.
+
+<Callout kind="antes">
+En el modelo anterior el equivalente era `export const dynamic = 'force-dynamic'` o simplemente usar `cookies()` en cualquier lugar, lo que volvía dinámica toda la ruta. En el Pages Router, `getServerSideProps`.
+</Callout>
+
+## Cómo comprobarlo
+
+En el laboratorio, recarga varias veces: el sello del bloque de petición cambia siempre, el identificador de render es distinto y las cabeceras reflejan tu navegador. Luego compara con el encabezado de la página, que no cambia porque forma parte del shell.
+
+<LabLink slug="ssr" />
+
+<Challenge title="Personaliza por cookie y mide el costo">
+
+1. En `src/app/lab/ssr/page.tsx`, lee una cookie `lab-nombre` con `cookies()` y salúdala en `RequestReport`.
+2. Añade un `await new Promise((r) => setTimeout(r, 1500))` antes del return y observa en DevTools → Network cómo el documento empieza a llegar igual de rápido: el retraso solo afecta al hueco.
+3. Mueve `RequestReport` fuera del `<Suspense>` y lee el error que muestra el overlay de desarrollo. Devuélvelo a su sitio.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Un componente llama a crypto.randomUUID() y quieres un valor distinto en cada petición. ¿Qué haces?",
+    options: [
+      "Nada, el valor ya es distinto en cada petición",
+      "await connection() antes de generarlo y envolver el componente en <Suspense>",
+      "Añadir 'use cache' al componente",
+      "export const dynamic = 'force-dynamic'"
+    ],
+    answer: 1,
+    why: "connection() difiere el trabajo a la petición; Suspense permite que el resto de la página siga en el static shell. 'use cache' haría que todos vieran el mismo valor."
+  },
+  {
+    question: "¿Cuál es el principal costo del SSR de página completa?",
+    options: [
+      "No se puede indexar",
+      "El TTFB depende de la fuente de datos más lenta",
+      "Envía más JavaScript",
+      "No permite usar cookies"
+    ],
+    answer: 1,
+    why: "El servidor no puede enviar la respuesta completa hasta tener todos los datos. Streaming y PPR existen para desacoplar ese costo."
+  },
+  {
+    question: "Con Cache Components, ¿qué pasa si lees headers() fuera de un <Suspense>?",
+    options: [
+      "La ruta entera se vuelve dinámica, como antes",
+      "Next.js lo detecta y exige que lo envuelvas en <Suspense>, lo cachees o lo muevas",
+      "headers() devuelve un objeto vacío durante el build",
+      "Funciona igual que dentro de Suspense"
+    ],
+    answer: 1,
+    why: "La validación del prerender garantiza que cada ruta produzca un static shell. Un acceso bloqueante sin fallback lo impediría."
+  }
+]} />

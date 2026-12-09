@@ -1,0 +1,161 @@
+Una **Server Action** es una función asíncrona marcada con `"use server"` que el cliente puede invocar como si fuera local. Por debajo, Next.js la convierte en un endpoint POST, envía los argumentos serializados y devuelve, **en el mismo viaje**, el valor de retorno y la UI actualizada de la ruta.
+
+## Definirla
+
+```ts title="app/libro/actions.ts"
+"use server"; // todas las funciones exportadas de este archivo son Server Actions
+
+import { updateTag } from "next/cache";
+import { z } from "zod";
+
+const Entrada = z.object({
+  autor: z.string().trim().min(2).max(40),
+  mensaje: z.string().trim().min(3).max(280),
+});
+
+export type EstadoFirma = { ok: boolean; error?: string };
+
+export async function firmarLibro(_prev: EstadoFirma, formData: FormData): Promise<EstadoFirma> {
+  const parsed = Entrada.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, error: "Revisa el nombre y el mensaje." };
+
+  await db.firma.create({ data: parsed.data });
+  updateTag("libro"); // el autor ve su firma al instante
+  return { ok: true };
+}
+```
+
+## Usarla en un formulario: mejora progresiva
+
+```tsx title="app/libro/page.tsx"
+import { firmarLibro } from "./actions";
+
+export default function Page() {
+  return (
+    <form action={firmarLibro}>
+      <input name="autor" required />
+      <textarea name="mensaje" required />
+      <button>Firmar</button>
+    </form>
+  );
+}
+```
+
+Pasar la acción a `action` hace que el formulario **funcione sin JavaScript**: es un POST HTML estándar. Cuando JavaScript está cargado, React intercepta el envío, evita la recarga y aplica la respuesta sin perder el estado del cliente.
+
+## Estado, pendiente y optimismo: los hooks de React 19
+
+En un Client Component, tres hooks completan la experiencia:
+
+```tsx title="app/libro/formulario.tsx"
+"use client";
+
+import { useActionState, useOptimistic } from "react";
+import { firmarLibro, type EstadoFirma } from "./actions";
+
+export function Formulario({ firmas }: { firmas: Firma[] }) {
+  const [estado, accion, pendiente] = useActionState(firmarLibro, { ok: false } as EstadoFirma);
+  const [optimistas, agregarOptimista] = useOptimistic(firmas, (actuales, nueva: Firma) => [nueva, ...actuales]);
+
+  return (
+    <>
+      <form
+        action={(formData) => {
+          agregarOptimista({ autor: String(formData.get("autor")), mensaje: String(formData.get("mensaje")), pendiente: true });
+          return accion(formData);
+        }}
+      >
+        {/* inputs */}
+        <button disabled={pendiente}>{pendiente ? "Firmando…" : "Firmar"}</button>
+        {estado.error ? <p role="alert">{estado.error}</p> : null}
+      </form>
+      <Lista firmas={optimistas} />
+    </>
+  );
+}
+```
+
+- **`useActionState(accion, inicial)`** devuelve el último estado devuelto por la acción, una versión envuelta de la acción y un booleano `pending`. La acción recibe el estado previo como primer argumento.
+- **`useOptimistic(estado, reductor)`** muestra un estado provisional mientras la acción está en curso. Cuando la acción termina y llegan los datos reales, el valor optimista se descarta automáticamente.
+- **`useFormStatus()`** (de `react-dom`) da el estado `pending` del `<form>` padre a un componente hijo, útil para botones reutilizables.
+
+## El viaje de ida y vuelta
+
+1. El cliente envía un POST con el id de la acción y los argumentos.
+2. La acción se ejecuta en el servidor.
+3. Si llamó a `updateTag`, `revalidatePath` o `refresh`, Next.js vuelve a renderizar lo afectado de la ruta.
+4. La respuesta trae el valor de retorno **y** el RSC payload actualizado en un solo viaje.
+5. Si llamó a `redirect()`, la navegación también se resuelve en esa misma respuesta.
+
+Además, el cliente **despacha las Server Actions de forma secuencial**: si el usuario pulsa tres veces, se ejecutan una tras otra, no en paralelo. Son para mutaciones, no para obtener datos (para eso están los Server Components o los Route Handlers).
+
+## Seguridad: un endpoint público con otro nombre
+
+La guía oficial es explícita: una Server Action es un POST que **cualquiera** puede enviar sin pasar por tu UI. Trátala como una entrada no confiable.
+
+- **Autentica y autoriza dentro de la acción.** Que el formulario solo se renderice para usuarios con sesión no es una barrera.
+- **Valida los argumentos** con un esquema; el tipo de TypeScript no existe en tiempo de ejecución.
+- **No confíes en ids que llegan del cliente** sin comprobar que pertenecen al usuario.
+- Next.js ayuda: los ids de acción se cifran en el build, las acciones no usadas se eliminan del bundle, las variables capturadas por acciones inline se cifran (configura `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` si tienes varias instancias) y se compara el origen de la petición.
+
+```ts
+export async function borrarPost(id: string) {
+  "use server";
+  const sesion = await verificarSesion();          // lanza si no hay sesión
+  if (!(await puedeBorrar(sesion.usuario, id))) {
+    throw new Error("Forbidden");
+  }
+  await db.post.delete({ where: { id } });
+  updateTag("posts");
+}
+```
+
+<Callout kind="produccion" title="Despliegues y acciones obsoletas">
+Cada build genera ids de acción nuevos (rotan como mucho cada 14 días aunque el código no cambie). Un cliente con una pestaña abierta de la versión anterior puede invocar un id que ya no existe y recibir *"Failed to find Server Action"*. Planifica cómo lo maneja tu UI (por ejemplo, sugerir recargar).
+</Callout>
+
+<LabLink slug="acciones" />
+
+<Challenge title="Endurece la acción del laboratorio">
+
+1. En `src/app/lab/acciones/actions.ts`, añade un límite: rechaza más de 3 firmas por minuto con el mismo nombre y devuelve un error legible.
+2. Cambia `updateTag` por `revalidateTag("lab-libro", "max")` y observa qué ve el autor justo después de firmar.
+3. Desactiva JavaScript en DevTools y firma: el formulario debe seguir funcionando.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Un formulario solo se muestra a administradores. ¿Es suficiente para proteger su Server Action?",
+    options: [
+      "Sí, porque los demás no ven el formulario",
+      "No: la acción es un endpoint POST que cualquiera puede invocar; hay que autorizar dentro",
+      "Sí, porque el id de acción está cifrado",
+      "Solo si usa useActionState"
+    ],
+    answer: 1,
+    why: "El renderizado condicional no es una frontera de seguridad."
+  },
+  {
+    question: "¿Qué devuelve useActionState?",
+    options: [
+      "[estado, acciónEnvuelta, pending]",
+      "Solo el estado",
+      "Una promesa",
+      "[pending, error]"
+    ],
+    answer: 0,
+    why: "El estado es lo que devolvió la última ejecución de la acción; pending indica si hay una en curso."
+  },
+  {
+    question: "El usuario pulsa 'Guardar' tres veces rápido. ¿Cómo se ejecutan las acciones?",
+    options: [
+      "En paralelo",
+      "Una tras otra, en secuencia",
+      "Solo la última",
+      "Solo la primera"
+    ],
+    answer: 1,
+    why: "El cliente despacha las Server Actions de forma secuencial."
+  }
+]} />

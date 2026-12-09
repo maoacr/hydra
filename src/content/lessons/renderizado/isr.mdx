@@ -1,0 +1,174 @@
+**Incremental Static Regeneration** resuelve el único defecto del SSG: la edad. El HTML sigue generándose una vez y sirviéndose desde caché, pero puede regenerarse **sin redeploy**, ya sea cada cierto tiempo o cuando tú lo ordenes.
+
+<Timeline pattern="isr" />
+
+El corazón del patrón es **stale-while-revalidate**: cuando llega una petición y el contenido ya está viejo, el servidor responde de inmediato con la versión que tiene (stale) y regenera en segundo plano. El usuario que dispara la revalidación no la espera; el siguiente recibe el resultado nuevo.
+
+## Los tres tiempos de `cacheLife`
+
+Con Cache Components, ISR se expresa con `'use cache'` + `cacheLife`. Cada perfil define tres tiempos, y entenderlos es entender ISR:
+
+| Propiedad | Dónde actúa | Qué significa |
+| --- | --- | --- |
+| `stale` | Cliente (router) | Cuánto tiempo puede el navegador reutilizar el resultado sin preguntar al servidor |
+| `revalidate` | Servidor | Pasado este tiempo, la próxima petición recibe lo cacheado y dispara la regeneración en segundo plano |
+| `expire` | Servidor | Si nadie pidió el contenido en este tiempo, la próxima petición **espera** a la versión nueva |
+
+Los perfiles predefinidos, tal como los define la documentación:
+
+| Perfil | `stale` | `revalidate` | `expire` |
+| --- | --- | --- | --- |
+| `default` | 5 min | 15 min | nunca |
+| `seconds` | 30 s | 1 s | 1 min |
+| `minutes` | 5 min | 1 min | 1 h |
+| `hours` | 5 min | 1 h | 1 día |
+| `days` | 5 min | 1 día | 1 semana |
+| `weeks` | 5 min | 1 semana | 30 días |
+| `max` | 5 min | 30 días | 1 año |
+
+```tsx title="lib/catalogo.ts"
+import { cacheLife, cacheTag } from "next/cache";
+
+export async function getProductos() {
+  "use cache";
+  cacheLife("hours");     // regenera como mucho una vez por hora
+  cacheTag("productos");  // y además se puede invalidar bajo demanda
+  return db.producto.findMany();
+}
+```
+
+<Callout kind="cuidado" title="Los cachés de vida corta no entran al prerender">
+Un caché se considera de vida corta si usa el perfil `seconds`, `revalidate: 0` o un `expire` menor a 5 minutos. Esos resultados **se excluyen del static shell** y se convierten en huecos dinámicos. Además, un `stale` menor a 30 s también lo excluye, porque un prefetch caducaría antes de que el usuario hiciera clic. Por eso el laboratorio de Hydra define un perfil propio `lab` (`stale: 30`, `revalidate: 20`, `expire: 3600`) en `next.config.ts`: revalida rápido para que lo veas, pero sigue siendo prerenderizable.
+</Callout>
+
+## Revalidación bajo demanda
+
+Esperar a que venza el tiempo es aceptable para un catálogo, pero no cuando un editor publica y quiere ver el cambio. Para eso etiquetas el caché y lo invalidas desde una Server Action o un Route Handler (típicamente un webhook del CMS):
+
+```ts title="app/api/webhooks/cms/route.ts"
+import { revalidateTag } from "next/cache";
+
+export async function POST(request: Request) {
+  if (request.headers.get("x-cms-secret") !== process.env.CMS_SECRET) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  revalidateTag("productos", "max"); // stale-while-revalidate
+  return Response.json({ ok: true });
+}
+```
+
+Hay dos funciones parecidas con comportamientos muy distintos, y el laboratorio existe para que veas la diferencia:
+
+<Columns>
+<Column title="revalidateTag(tag, 'max')">
+
+Marca el contenido como viejo. La **próxima** visita aún recibe la versión anterior mientras se regenera en segundo plano. Se puede llamar desde Server Actions y Route Handlers. Ideal para webhooks y contenido donde unos segundos de retraso son aceptables.
+
+</Column>
+<Column title="updateTag(tag)">
+
+Expira el contenido **de inmediato** y refresca la ruta que hizo la llamada: quien escribió ve su cambio (*read-your-own-writes*). Solo se puede llamar desde Server Actions. Ideal para formularios donde el usuario espera ver lo que acaba de guardar.
+
+</Column>
+</Columns>
+
+El segundo argumento de `revalidateTag` es un perfil de `cacheLife` y define cuánto tiempo se puede seguir sirviendo lo viejo mientras se regenera. `'max'` da la ventana más larga y es la recomendación oficial.
+
+## Parámetros desconocidos: el App Shell
+
+Para rutas dinámicas, `generateStaticParams` prerenderiza las URLs que listes. Las demás, con Cache Components y Partial Prefetching, funcionan así:
+
+1. **Primera visita** a `/productos/42` (no listado): se sirve al instante el **App Shell**, la parte de la página que no depende de la URL, con los fallbacks de `<Suspense>` donde iría el contenido específico. El contenido llega por streaming.
+2. En segundo plano, Next.js renderiza la página con `id = 42` y la guarda.
+3. **Siguientes visitas**: reciben la página completa desde la caché, sin pasar por el shell.
+
+Para que esto funcione, el `await params` debe ocurrir **dentro** de un `<Suspense>`. Si lo haces en el componente de página, ligas toda la página a esa URL y no hay shell reutilizable:
+
+```tsx title="app/productos/[id]/page.tsx" {9-11}
+import { Suspense } from "react";
+
+export function generateStaticParams() {
+  return [{ id: "1" }, { id: "2" }]; // los más visitados
+}
+
+export default function Page({ params }: PageProps<"/productos/[id]">) {
+  return (
+    <Suspense fallback={<FichaSkeleton />}>
+      <Ficha params={params} /> {/* el await ocurre adentro */}
+    </Suspense>
+  );
+}
+
+async function Ficha({ params }: Pick<PageProps<"/productos/[id]">, "params">) {
+  const { id } = await params;
+  const producto = await getProducto(id); // con 'use cache'
+  if (!producto) notFound();
+  return <article>{producto.nombre}</article>;
+}
+```
+
+<Callout kind="antes" title="Equivalencias">
+`getStaticProps` + `revalidate` → `'use cache'` + `cacheLife`. `getStaticPaths` → `generateStaticParams`. `fallback: true` → Cache Components con Partial Prefetching (el App Shell es el fallback). `fallback: 'blocking'` → `await params` fuera de `<Suspense>`, sin Partial Prefetching. En el App Router anterior: `export const revalidate = 60` y `revalidatePath`.
+</Callout>
+
+## En producción: dónde vive la caché
+
+Por defecto, los resultados de `'use cache'` generados en tiempo de ejecución viven en memoria, por instancia. En serverless esa memoria es efímera, y con varias instancias cada una tiene la suya. Las páginas prerenderizadas sí se guardan en almacenamiento duradero (disco al hacer self-hosting, o la plataforma detrás del CDN). Para cachés compartidas entre instancias existe `'use cache: remote'` con un *cache handler* configurado, y la guía *How Revalidation Works* describe cómo se propaga una invalidación entre instancias.
+
+<LabLink slug="isr" />
+
+<Challenge title="Mide stale-while-revalidate con tus propios ojos">
+
+1. Ejecuta `npm run build && npm run start` (en desarrollo la caché se comporta distinto: el modo de producción es el que importa aquí).
+2. Abre `/lab/isr`, anota la hora del sello. Espera 25 s y recarga: ¿cambió? Recarga otra vez: ¿y ahora?
+3. Pulsa **revalidateTag** y recarga dos veces. Luego pulsa **updateTag**. Describe con tus palabras la diferencia que observaste.
+4. Visita `/lab/isr/productos/7` (no está en `generateStaticParams`) y luego recárgala. Compara los sellos.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Un perfil tiene revalidate: 60. Llega una petición 90 s después de generar el contenido. ¿Qué recibe el usuario?",
+    options: [
+      "Espera a que se regenere y recibe la versión nueva",
+      "Recibe la versión cacheada (stale) y se dispara la regeneración en segundo plano",
+      "Un error 503",
+      "La versión del build original"
+    ],
+    answer: 1,
+    why: "Eso es stale-while-revalidate. Solo si se supera expire la petición espera a la versión nueva."
+  },
+  {
+    question: "Un usuario edita su perfil desde un formulario y debe ver el cambio inmediatamente. ¿Qué usas en la Server Action?",
+    options: [
+      "revalidateTag('perfil', 'max')",
+      "updateTag('perfil')",
+      "router.refresh() en el servidor",
+      "cacheLife('seconds')"
+    ],
+    answer: 1,
+    why: "updateTag expira el caché al instante y refresca la ruta que llamó: read-your-own-writes. revalidateTag con 'max' serviría lo viejo una vez más."
+  },
+  {
+    question: "¿Por qué el await params debe ir dentro de <Suspense> para aprovechar el App Shell?",
+    options: [
+      "Porque params no existe fuera de Suspense",
+      "Porque si se espera en la página, toda la página queda ligada a esa URL y no hay una parte reutilizable que servir al instante",
+      "Por compatibilidad con el Pages Router",
+      "Porque generateStaticParams lo exige"
+    ],
+    answer: 1,
+    why: "El App Shell es lo que no depende de la URL. Leer params arriba en el árbol hace que todo dependa de ella."
+  },
+  {
+    question: "¿Cuál de estos cachés NO se incluiría en el static shell?",
+    options: [
+      "cacheLife('hours')",
+      "cacheLife('max')",
+      "cacheLife('seconds')",
+      "cacheLife({ stale: 60, revalidate: 300, expire: 3600 })"
+    ],
+    answer: 2,
+    why: "'seconds' tiene expire de 1 minuto, por debajo del umbral de 5 minutos: se convierte en un hueco dinámico."
+  }
+]} />

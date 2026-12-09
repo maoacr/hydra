@@ -1,0 +1,122 @@
+`"use client"` no marca un componente: marca un **punto de entrada**. Todo lo que ese archivo importa (y lo que esos imports importan) pasa a formar parte del bundle del cliente. Entender esto es la diferencia entre una app con 80 KB de JavaScript y una con 600 KB.
+
+## La directiva declara una frontera de módulos
+
+```tsx title="components/buscador.tsx"
+"use client";
+
+import { useState } from "react";
+import { filtrar } from "@/lib/filtrar";     // → al bundle cliente
+import { Resultado } from "./resultado";     // → al bundle cliente (aunque no tenga "use client")
+```
+
+`Resultado` no necesita la directiva: al ser importado desde un módulo cliente, ya es cliente. Por eso solo se pone `"use client"` en los archivos que son **entrada** desde el servidor.
+
+<Callout kind="cuidado" title="Poner 'use client' arriba del árbol">
+El error clásico de quien viene de SPA es marcar el layout o una página entera como cliente porque un botón necesita `onClick`. Eso convierte todo el subárbol en cliente. La solución es empujar la frontera hacia abajo: extrae el botón a su propio componente cliente y deja el resto en el servidor.
+</Callout>
+
+## Qué puede cruzar la frontera
+
+Las props que un Server Component pasa a un Client Component se **serializan** en el RSC payload. React admite más que JSON:
+
+| Admitido | No admitido |
+| --- | --- |
+| Primitivos, `null`, `undefined`, `bigint` | Funciones (excepto Server Functions) |
+| Objetos planos y arrays | Instancias de clases (`new Usuario()`) |
+| `Date`, `Map`, `Set`, `FormData`, typed arrays | Símbolos no registrados |
+| **Promesas** (se leen con `use()`) | Objetos con prototipo propio |
+| JSX (incluidos Server Components renderizados) | |
+| Server Functions (`"use server"`) | |
+
+Dos consecuencias prácticas:
+
+- No puedes pasar `onClick={() => …}` desde el servidor. Si el cliente debe disparar algo en el servidor, pasas una **Server Action**.
+- Los resultados de un ORM a veces son instancias o incluyen campos que no quieres exponer. Mapea a un objeto plano (un DTO) antes de pasarlo: es también una medida de seguridad, porque **todo lo que pasas como prop es visible en el HTML**.
+
+## Providers de contexto
+
+El Context no funciona en Server Components, pero tu layout sí puede renderizar un provider que sea Client Component:
+
+```tsx title="app/providers.tsx"
+"use client";
+
+import { ThemeProvider } from "./theme";
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  return <ThemeProvider>{children}</ThemeProvider>;
+}
+```
+
+```tsx title="app/layout.tsx"
+import { Providers } from "./providers";
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html lang="es">
+      <body>
+        <Providers>{children}</Providers>
+      </body>
+    </html>
+  );
+}
+```
+
+`children` sigue siendo contenido renderizado en el servidor: el provider no convierte a sus hijos en cliente, porque los recibe como prop, no los importa. Coloca los providers **tan abajo como puedas**: un provider en la raíz impide que Next.js optimice las partes estáticas que no lo necesitan.
+
+## Librerías de terceros sin directiva
+
+Muchas librerías de componentes usan hooks pero no declaran `"use client"`. Si las importas desde un Server Component, fallarán. La solución es un re-export:
+
+```tsx title="components/carrusel.tsx"
+"use client";
+export { Carrusel } from "libreria-carrusel";
+```
+
+## Server Functions: la otra dirección
+
+`"use server"` es la directiva simétrica: marca funciones que el cliente puede **invocar** en el servidor. Cuando pasas una Server Function como prop a un Client Component, lo que cruza la frontera es una referencia (un id de acción), no el código. Lo verás a fondo en el módulo de Mutaciones.
+
+## Checklist para revisar una frontera
+
+1. ¿Este archivo con `"use client"` es realmente una entrada desde el servidor, o podría heredar la condición?
+2. ¿Hay contenido estático o con datos dentro que podría recibirse como `children`?
+3. ¿Las props son serializables y no exponen campos sensibles?
+4. ¿Importa algo pesado que solo se usa para formatear y podría hacerse en el servidor?
+5. ¿El módulo de datos que usa el servidor está protegido con `server-only`?
+
+<Quiz items={[
+  {
+    question: "Un archivo sin 'use client' es importado desde un componente con 'use client'. ¿Dónde se ejecuta?",
+    options: [
+      "En el servidor, porque no tiene la directiva",
+      "En el cliente: forma parte del grafo de módulos del punto de entrada cliente",
+      "Depende de si es async",
+      "En ambos, duplicado"
+    ],
+    answer: 1,
+    why: "La directiva define una frontera de módulos; todo lo importado debajo es cliente."
+  },
+  {
+    question: "¿Cuál de estas props NO puede pasarse de un Server a un Client Component?",
+    options: [
+      "Una promesa",
+      "Un objeto Date",
+      "Una función flecha definida en el servidor",
+      "Un Server Component renderizado como children"
+    ],
+    answer: 2,
+    why: "Las funciones normales no son serializables; solo las Server Functions viajan como referencia."
+  },
+  {
+    question: "Un provider de tema en el layout raíz, ¿convierte toda la app en Client Components?",
+    options: [
+      "Sí",
+      "No: los hijos llegan como children ya renderizados en el servidor",
+      "Solo las páginas",
+      "Solo si usa useContext"
+    ],
+    answer: 1,
+    why: "Recibir como prop no es importar; los hijos siguen siendo Server Components."
+  }
+]} />

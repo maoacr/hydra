@@ -1,0 +1,128 @@
+La documentación divide los errores en dos familias, y cada una se maneja con herramientas distintas. Confundirlas lleva a dos defectos típicos: `try/catch` por todas partes, o una pantalla de error genérica para algo que el usuario podría corregir.
+
+## Errores esperados: son valores, no excepciones
+
+Un formulario con un campo inválido, un producto agotado, un permiso insuficiente. Son parte del flujo normal y se **devuelven**:
+
+```ts title="app/registro/actions.ts"
+"use server";
+
+export async function registrar(_prev: Estado, formData: FormData): Promise<Estado> {
+  const email = String(formData.get("email") ?? "");
+  if (!email.includes("@")) {
+    return { ok: false, mensaje: "Introduce un email válido." }; // valor, no throw
+  }
+  // …
+  return { ok: true };
+}
+```
+
+En el cliente, `useActionState` recibe ese estado y la UI lo muestra junto al campo. En un Server Component, un recurso inexistente se comunica con `notFound()`.
+
+## Errores inesperados: fronteras de error
+
+Un fallo de red, una consulta que explota, un bug. Se **lanzan** y los atrapa la frontera más cercana:
+
+```tsx title="app/panel/error.tsx"
+"use client"; // las fronteras de error deben ser Client Components
+
+export default function ErrorPanel({ error, retry }: { error: Error & { digest?: string }; retry: () => void }) {
+  return (
+    <div role="alert">
+      <h2>No se pudo cargar el panel.</h2>
+      <p>Código de referencia: {error.digest}</p>
+      <button onClick={() => retry()}>Reintentar</button>
+    </div>
+  );
+}
+```
+
+- `retry()` (estable desde 16.3) vuelve a **pedir y renderizar** los hijos de la frontera. La antigua `reset()` sigue existiendo, pero solo limpia el estado de error y re-renderiza sin volver a obtener el contenido; la documentación recomienda `retry()` en casi todos los casos.
+- `error.tsx` envuelve la página y los hijos del segmento (no a su propio layout).
+- En producción, los errores de Server Components llegan al cliente **sin el mensaje original** (para no filtrar detalles); solo viaja el `digest`, que corresponde al log del servidor.
+- `global-error.tsx` captura errores del layout raíz. Reemplaza el documento completo, así que debe definir sus propias etiquetas `<html>` y `<body>`.
+
+### `catchError`: fronteras a nivel de componente
+
+`error.tsx` trabaja por segmento. Para aislar un widget concreto (un gráfico de terceros, un bloque de recomendaciones) sin escribir una clase de React, existe `catchError` de `next/error`:
+
+```tsx title="components/frontera-widget.tsx"
+"use client";
+
+import { catchError, type ErrorInfo } from "next/error";
+
+function FallbackWidget(props: { titulo: string }, { error, retry }: ErrorInfo) {
+  return (
+    <div role="alert">
+      <p>{props.titulo}: no disponible.</p>
+      <button onClick={() => retry()}>Reintentar</button>
+    </div>
+  );
+}
+
+export default catchError(FallbackWidget);
+```
+
+```tsx
+<FronteraWidget titulo="Recomendaciones">
+  <Recomendaciones />
+</FronteraWidget>
+```
+
+Frente a un error boundary escrito a mano, `catchError` está integrado con el framework: `retry()` vuelve a renderizar dentro de una Transition conservando el estado cliente fuera de la frontera, deja pasar correctamente las señales de `redirect()` y `notFound()` (que internamente son throws) y limpia el estado de error al navegar a otra ruta.
+
+<Callout kind="nota" title="Simétrico a Suspense">
+`<Suspense>` contiene la **espera** de un subárbol; un error boundary contiene su **fallo**. Diseñarlos juntos es la buena práctica: cada bloque que puede tardar también puede fallar, y ninguno de los dos debería tumbar la página.
+</Callout>
+
+## Not found, forbidden y unauthorized
+
+| Función | Archivo de UI | Status | Nota |
+| --- | --- | --- | --- |
+| `notFound()` | `not-found.tsx` | 404 | Estable |
+| `forbidden()` | `forbidden.tsx` | 403 | Experimental: requiere `experimental.authInterrupts` |
+| `unauthorized()` | `unauthorized.tsx` | 401 | Experimental: requiere `experimental.authInterrupts` |
+
+Todas interrumpen el render lanzando una señal especial. Por eso **no las envuelvas en `try/catch`** sin volver a lanzarlas (o usa `unstable_rethrow`). Recuerda también lo visto en Streaming: si el stream ya empezó, el status HTTP ya no puede cambiar.
+
+## Errores en Server Actions y Route Handlers
+
+- En **Server Actions**, devuelve errores esperados como valor. Un `throw` llega al error boundary más cercano de la página, lo cual rara vez es lo que el usuario necesita tras enviar un formulario.
+- En **Route Handlers**, devuelve `Response` con el status adecuado (`400`, `404`, `409`…) y un cuerpo con forma estable.
+- Centraliza el reporte en `instrumentation.ts` con `onRequestError` (lección anterior).
+
+<Quiz items={[
+  {
+    question: "Un usuario envía un email mal formado. ¿Cómo lo maneja la Server Action?",
+    options: [
+      "throw new Error('email inválido')",
+      "Devolviendo un estado con el mensaje, que useActionState muestra",
+      "Llamando a notFound()",
+      "Con un error.tsx"
+    ],
+    answer: 1,
+    why: "Es un error esperado: se modela como valor de retorno."
+  },
+  {
+    question: "¿Qué ve el cliente en producción del mensaje de un error lanzado en un Server Component?",
+    options: [
+      "El mensaje completo y el stack",
+      "Un mensaje genérico y un digest que permite buscarlo en los logs del servidor",
+      "Nada, la página se queda en blanco",
+      "Solo el stack"
+    ],
+    answer: 1,
+    why: "Next.js evita filtrar detalles internos al cliente."
+  },
+  {
+    question: "Envuelves notFound() en un try/catch que ignora el error. ¿Qué pasa?",
+    options: [
+      "Funciona igual",
+      "La señal de notFound se traga y no se muestra la UI de 404",
+      "Se lanza un 500",
+      "Next.js lo detecta y lo corrige"
+    ],
+    answer: 1,
+    why: "notFound, redirect, forbidden y unauthorized funcionan lanzando; hay que dejarlos propagarse."
+  }
+]} />

@@ -1,0 +1,161 @@
+`'use cache'` es la pieza central de Cache Components. Marca una función asíncrona o un componente como **cacheable**: su resultado se guarda y se reutiliza para las mismas entradas, y si su tiempo de vida lo permite, entra al static shell.
+
+## Dos niveles de aplicación
+
+<Columns>
+<Column title="A nivel de datos">
+
+```ts
+import { cacheLife } from "next/cache";
+
+export async function getUsuarios() {
+  "use cache";
+  cacheLife("hours");
+  return db.query("SELECT * FROM users");
+}
+```
+
+Útil cuando el mismo dato se usa en varios componentes, o para cachearlo independiente de la UI.
+
+</Column>
+<Column title="A nivel de UI">
+
+```tsx
+import { cacheLife } from "next/cache";
+
+export default async function Page() {
+  "use cache";
+  cacheLife("hours");
+  const users = await getUsuarios();
+  return <Lista users={users} />;
+}
+```
+
+Cachea el resultado renderizado completo (el RSC payload del componente).
+
+</Column>
+</Columns>
+
+Poner `"use cache"` como **primera línea de un archivo** cachea todas sus funciones exportadas.
+
+<Callout kind="nota" title="Acompaña siempre con cacheLife">
+La recomendación oficial es llamar a `cacheLife` en **cada** ámbito con `'use cache'`, en la misma función (no abstraído en una utilidad). Sin él se aplica el perfil `default` (stale 5 min, revalidate 15 min, expire nunca) y el comportamiento se vuelve implícito, sobre todo con cachés anidados.
+</Callout>
+
+## La clave de caché
+
+Next.js construye la clave a partir de:
+
+- El **id de la función** (derivado de su código y ubicación).
+- Los **argumentos** serializados.
+- Los valores **capturados del ámbito** (closures).
+
+Entradas distintas producen entradas de caché distintas:
+
+```ts
+async function getProducto(id: string) {
+  "use cache";
+  cacheLife("days");
+  return db.producto.findUnique({ where: { id } }); // una entrada por id
+}
+```
+
+Por eso los argumentos deben ser **serializables**. Puedes recibir props no serializables (como `children` o una Server Action) siempre que las pases **a través** sin inspeccionarlas: Next.js no las incluye en la clave y las inserta en el resultado.
+
+## Lo que no puedes hacer dentro de `'use cache'`
+
+- Leer `cookies()`, `headers()` o `searchParams` directamente. Sería un agujero de seguridad: una caché compartida con datos de un usuario. Extrae el valor fuera y pásalo como argumento.
+- Esperar que se ejecute en cada petición: si hay un acierto de caché, **tu función no corre**. No pongas efectos secundarios (logs de analítica, escrituras) dentro.
+
+```tsx
+// ✗ Error: runtime API dentro de un ámbito cacheado
+async function Saludo() {
+  "use cache";
+  const nombre = (await cookies()).get("nombre");
+}
+
+// ✓ Lectura fuera, valor como argumento (forma parte de la clave)
+async function SaludoDinamico() {
+  const nombre = (await cookies()).get("nombre")?.value ?? "visitante";
+  return <SaludoCacheado nombre={nombre} />;
+}
+
+async function SaludoCacheado({ nombre }: { nombre: string }) {
+  "use cache";
+  cacheLife("days");
+  return <p>{await traducirSaludo(nombre)}</p>;
+}
+```
+
+## Cachés anidados
+
+Cuando una función cacheada usa otra:
+
+- **Con `cacheLife` explícito en la externa**: manda la externa, sea más larga o más corta.
+- **Sin `cacheLife` en la externa**: usa `default`, y las internas más cortas la acortan (se compara `stale`, `revalidate` y `expire` por separado).
+- Si una interna es de **vida corta** (`seconds`, `revalidate: 0` o `expire` < 5 min) y la externa no declara `cacheLife`, Next.js lanza un error en el prerender para evitar que la externa se vuelva corta en silencio.
+
+## Las tres variantes
+
+| Directiva | Dónde se guarda | Puede leer Runtime APIs | Uso típico |
+| --- | --- | --- | --- |
+| `'use cache'` | Prerender + memoria de la instancia (LRU) | No | Datos y UI compartidos |
+| `'use cache: remote'` | Un *cache handler* duradero, compartido entre instancias | No | Serverless con alta tasa de aciertos |
+| `'use cache: private'` | Solo en el navegador (y deduplicado dentro de una petición) | Sí | Datos por usuario que quieres incluir en prefetches |
+
+<Callout kind="produccion" title="Memoria por instancia">
+En serverless, la caché en memoria de `'use cache'` generada en tiempo de ejecución no sobrevive entre invocaciones de forma fiable, y cada instancia tiene la suya. Lo prerenderizado sí persiste (disco o almacenamiento de la plataforma). Si necesitas compartir resultados de runtime entre instancias, `'use cache: remote'` añade un viaje de red: solo compensa con una tasa de aciertos alta.
+</Callout>
+
+## Etiquetas: preparar la invalidación
+
+```ts
+import { cacheLife, cacheTag } from "next/cache";
+
+export async function getPost(slug: string) {
+  "use cache";
+  cacheLife("max");
+  cacheTag("posts", `post-${slug}`); // varias etiquetas
+  return cms.getPost(slug);
+}
+```
+
+Una entrada puede tener varias etiquetas, y una etiqueta puede estar en muchas funciones. Invalidar `posts` refresca todos los listados; invalidar `post-hola` solo ese post. Lo verás en la lección siguiente.
+
+<LabLink slug="ppr" />
+
+<Quiz items={[
+  {
+    question: "¿Qué forma parte de la clave de caché de una función con 'use cache'?",
+    options: [
+      "Solo el nombre de la función",
+      "El id de la función, sus argumentos serializados y los valores capturados del ámbito",
+      "La URL de la página",
+      "La cookie de sesión"
+    ],
+    answer: 1,
+    why: "Entradas distintas producen entradas distintas; por eso los argumentos deben ser serializables."
+  },
+  {
+    question: "¿Por qué está prohibido leer cookies() dentro de 'use cache'?",
+    options: [
+      "Por rendimiento",
+      "Porque el resultado podría compartirse entre usuarios y filtrar datos",
+      "Porque cookies() es síncrono",
+      "No está prohibido"
+    ],
+    answer: 1,
+    why: "Una caché compartida con datos de un usuario es un riesgo de seguridad; el dato debe entrar como argumento."
+  },
+  {
+    question: "Un componente cacheado envía un evento de analítica cada vez que se renderiza. ¿Qué problema hay?",
+    options: [
+      "Ninguno",
+      "En un acierto de caché la función no se ejecuta, así que el evento no se envía",
+      "Se envía dos veces",
+      "Rompe la hidratación"
+    ],
+    answer: 1,
+    why: "Los efectos secundarios no deben vivir en funciones cacheadas."
+  }
+]} />

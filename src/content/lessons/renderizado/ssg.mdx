@@ -1,0 +1,128 @@
+En **Static Site Generation** el HTML se produce una sola vez, durante `next build`, y luego cada petición es una copia de bytes desde disco o desde un CDN. Es el patrón más rápido y más barato que existe: no hay trabajo en la petición.
+
+<Timeline pattern="ssg" />
+
+Su único costo es la edad: el contenido es tan viejo como el último build. Por eso SSG es perfecto para lo que cambia con los deploys (documentación, landing pages, textos legales) y necesita ayuda de ISR para lo que cambia con el contenido.
+
+## Con Cache Components, lo estático es el punto de partida
+
+No existe un "modo SSG" que activar. Next.js **prerenderiza todo lo que puede** y solo deja fuera lo que no puede completar en el build. Un componente es estático si solo hace trabajo predecible:
+
+- Importaciones de módulos (incluido `await import("./datos.json")`).
+- Cálculos puros.
+- Lecturas síncronas como `fs.readFileSync`, o asíncronas hechas **a nivel de módulo** (una vez, al cargar el archivo).
+- Llamadas a funciones con `'use cache'` cuyo tiempo de vida no sea corto.
+
+```tsx title="app/precios/page.tsx"
+import planes from "./planes.json"; // predecible: entra al build
+
+export default function Page() {
+  return (
+    <ul>
+      {planes.map((plan) => (
+        <li key={plan.id}>{plan.nombre}: {plan.precio}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+### Cuando el dato viene de una API: `'use cache'`
+
+Un `fetch` a un CMS no es predecible para Next.js: podría devolver otra cosa mañana. Si quieres que ese resultado forme parte del build, lo declaras cacheable y le das un tiempo de vida largo:
+
+```tsx title="app/blog/page.tsx" {4-5}
+import { cacheLife } from "next/cache";
+
+export default async function BlogIndex() {
+  "use cache";
+  cacheLife("max"); // revalida cada 30 días, expira al año
+
+  const posts = await fetch("https://cms.example.com/posts").then((r) => r.json());
+  return <PostList posts={posts} />;
+}
+```
+
+El resultado se calcula en el build y entra al static shell. Técnicamente ya estás en territorio ISR (hay una revalidación, aunque sea mensual); en la práctica, con `max` y revalidación bajo demanda vía `cacheTag`, es el patrón recomendado para contenido de CMS.
+
+<Callout kind="cuidado" title="Valores que parecen estáticos y no lo son">
+`new Date()`, `Date.now()` y `Math.random()` no son predecibles. Si los usas en un componente sin decidir, Next.js te lo señala en desarrollo. En el laboratorio de SSG, la hora del build sale de una función con `'use cache'`: es precisamente lo que fija ese valor en el momento del build.
+</Callout>
+
+## Rutas dinámicas: `generateStaticParams`
+
+Para `app/blog/[slug]/page.tsx`, Next.js necesita saber qué valores de `slug` prerenderizar:
+
+```tsx title="app/blog/[slug]/page.tsx"
+export async function generateStaticParams() {
+  const posts = await getAllPosts();
+  return posts.map((post) => ({ slug: post.slug }));
+}
+```
+
+Cada objeto devuelto produce una página completamente estática. Las URLs **no listadas** no dan 404 automáticamente: con Cache Components reciben el App Shell y se generan bajo demanda (eso es ISR, siguiente lección). Si un recurso no existe, llamas a `notFound()` dentro de la página.
+
+<Callout kind="nota" title="Esta misma página es un ejemplo">
+Las lecciones de Hydra usan exactamente este patrón: `app/modulos/[modulo]/[leccion]/page.tsx` exporta un `generateStaticParams` que recorre el temario, y por eso el build las marca como prerenderizadas. Abre el archivo y compáralo con esta lección.
+</Callout>
+
+## Static Export: SSG sin servidor
+
+Con `output: 'export'` en `next.config.ts`, `next build` genera una carpeta `out/` con HTML, CSS y JS que puedes subir a cualquier hosting estático. A cambio pierdes todo lo que requiere un servidor: Runtime APIs, Server Actions, revalidación, Proxy, la optimización de imágenes por defecto y los Route Handlers que no sean `GET` estáticos. Es una restricción fuerte; elígela solo si el hosting lo exige.
+
+## Cómo leer la salida del build
+
+Al final de `next build` verás un árbol de rutas con símbolos:
+
+| Símbolo | Significado |
+| --- | --- |
+| `○` (Static) | Prerenderizada por completo como contenido estático |
+| `◐` (Partial Prerender) | HTML estático con contenido dinámico transmitido por el servidor |
+
+Ejecuta `npm run build` en Hydra y busca `/lab/ssg`: debe aparecer con `○`. Luego busca `/lab/ssr`: debe aparecer con `◐`, porque tiene un shell estático y un hueco de petición.
+
+<LabLink slug="ssg" />
+
+<Challenge title="Rompe el SSG a propósito">
+
+1. En `src/app/lab/ssg/page.tsx`, elimina el `'use cache'` de `getBuildSnapshot` y observa el error en `npm run dev`. ¿Qué insight muestra el overlay?
+2. Restáuralo. Ahora cambia `cacheLife("max")` por `cacheLife("seconds")`, ejecuta `npm run build` y mira cómo cambia el símbolo de la ruta. (Pista: los cachés de vida corta se excluyen del prerender.)
+3. Vuelve a dejarlo como estaba.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "¿Qué hace que un componente se prerenderice automáticamente con Cache Components?",
+    options: [
+      "Exportar const dynamic = 'force-static'",
+      "Que solo haga trabajo predecible o llame a funciones con 'use cache' de vida no corta",
+      "Que no tenga props",
+      "Que esté en la carpeta app/static"
+    ],
+    answer: 1,
+    why: "Next.js prerenderiza todo lo que puede completarse en el build; lo impredecible debe cachearse o diferirse."
+  },
+  {
+    question: "Una URL de /blog/[slug] no está en generateStaticParams. ¿Qué ocurre con Cache Components?",
+    options: [
+      "404 automático",
+      "Error de build",
+      "Se sirve el App Shell y la página se genera bajo demanda; si no existe, la página llama a notFound()",
+      "Se redirige a la primera URL listada"
+    ],
+    answer: 2,
+    why: "dynamicParams no existe con Cache Components; las rutas no listadas se manejan en la petición."
+  },
+  {
+    question: "¿Qué perdemos con output: 'export'?",
+    options: [
+      "El CSS",
+      "Las funcionalidades que requieren servidor: Runtime APIs, Server Actions, revalidación, Proxy",
+      "El enrutamiento por carpetas",
+      "Los Client Components"
+    ],
+    answer: 1,
+    why: "Static Export produce archivos planos: cualquier cosa que necesite ejecutar código en la petición queda fuera."
+  }
+]} />

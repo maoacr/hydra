@@ -1,0 +1,117 @@
+**Streaming** es enviar el HTML de una respuesta por partes, a medida que cada parte está lista, en lugar de esperar a tenerlo todo. No es un patrón alternativo a SSR: es la forma de hacer SSR sin que la consulta más lenta secuestre toda la página.
+
+<Timeline pattern="streaming" />
+
+## Cómo funciona por dentro
+
+1. React empieza a renderizar el árbol en el servidor.
+2. Cuando encuentra un componente que suspende (un `await` pendiente) dentro de un `<Suspense>`, emite el **fallback** en su lugar y sigue con el resto.
+3. El servidor envía de inmediato todo lo que ya tiene: el shell con los fallbacks. El navegador lo pinta.
+4. Cuando la promesa se resuelve, React envía **en la misma conexión HTTP** un fragmento de HTML con el contenido y un pequeño script que lo coloca en el lugar del fallback.
+5. La hidratación también es selectiva: React hidrata cada frontera cuando llega su código y su HTML, y prioriza la que el usuario está intentando usar.
+
+Por eso no hay peticiones adicionales en DevTools: verás un solo documento cuya descarga se prolonga mientras llegan los fragmentos.
+
+## Dos formas de declarar fronteras
+
+<Columns>
+<Column title="loading.tsx">
+
+Un archivo `loading.tsx` en un segmento envuelve automáticamente `page.tsx` (y los hijos) en un `<Suspense>` cuyo fallback es ese componente. Está en el borde del segmento. Útil para un esqueleto de página completa y para que la navegación responda al instante.
+
+</Column>
+<Column title="<Suspense> en JSX">
+
+Lo colocas donde quieras en el árbol. Permite fronteras granulares: el encabezado al instante, la tabla de pedidos cuando llegue, las recomendaciones cuando lleguen. Es la herramienta principal del modelo actual.
+
+</Column>
+</Columns>
+
+```tsx title="app/dashboard/page.tsx"
+import { Suspense } from "react";
+
+export default function Dashboard() {
+  return (
+    <>
+      <Header /> {/* sin datos: sale al instante */}
+      <Suspense fallback={<KpisSkeleton />}>
+        <Kpis /> {/* 300 ms */}
+      </Suspense>
+      <Suspense fallback={<PedidosSkeleton />}>
+        <Pedidos /> {/* 2 s: no retrasa a Kpis */}
+      </Suspense>
+    </>
+  );
+}
+```
+
+## Diseñar las fronteras
+
+La granularidad es una decisión de producto, no técnica:
+
+- **Una frontera por fuente de datos independiente.** Si dos bloques no dependen entre sí, no deben esperarse.
+- **Agrupa lo que debe aparecer junto.** Si una tabla y su resumen deben ser coherentes, compártelos en una sola frontera; si no, el usuario verá estados intermedios.
+- **Los fallbacks deben ocupar el mismo espacio** que el contenido final para evitar saltos de layout (CLS).
+- **Anida fronteras** para revelar progresivamente: un contorno general y, dentro, piezas más finas.
+
+<Callout kind="cuidado" title="Suspense no paraleliza por sí solo">
+Dos `await` seguidos dentro del **mismo** componente siguen siendo secuenciales, aunque estén dentro de un `<Suspense>`. El streaming desacopla lo lento de lo rápido; el paralelismo lo consigues iniciando las promesas a la vez (`Promise.all`) o separando los `await` en componentes hermanos. El laboratorio tiene un modo *cascada* para que veas el costo.
+</Callout>
+
+## Códigos de estado y redirecciones
+
+Una vez que el servidor envió los primeros bytes, **las cabeceras ya salieron**: el código HTTP está fijado (normalmente 200). Si un componente dentro de un `<Suspense>` llama a `notFound()` o `redirect()` después de eso, Next.js no puede cambiar el estado HTTP; en su lugar inserta una etiqueta `<meta name="robots" content="noindex">` para el not-found o resuelve la redirección en el cliente. Si el código HTTP importa (SEO, monitoreo), comprueba la existencia del recurso **antes** de la primera frontera.
+
+## Bots y metadata
+
+Con streaming, la metadata generada por `generateMetadata` puede llegar después del shell. Algunos bots no ejecutan JavaScript y necesitan la metadata en el `<head>` inicial. Next.js detecta esos bots por su user agent y, para ellos, espera a tener la página completa antes de responder. Es automático, pero conviene saberlo: los datos que usaste en el build deben estar disponibles también en la petición, o esos bots recibirán un error.
+
+<Callout kind="produccion" title="El streaming necesita infraestructura que lo respete">
+Un proxy inverso que almacena la respuesta completa antes de reenviarla (buffering) anula el streaming: el usuario verá todo de golpe al final. Al hacer self-hosting detrás de Nginx, la guía oficial recomienda desactivar el buffering para las respuestas de Next.js, por ejemplo con la cabecera `X-Accel-Buffering: no`.
+</Callout>
+
+<LabLink slug="streaming" />
+
+<Challenge title="Reordena la llegada">
+
+1. En `src/app/lab/streaming/page.tsx`, cambia los retrasos de los tres paneles para que el último en llegar sea el primero de la página. Observa que el orden visual no depende del orden de llegada.
+2. Mete dos paneles dentro de una sola frontera de `<Suspense>`. ¿Cuándo aparecen ahora?
+3. Abre `/lab/streaming?modo=cascada` y explica, con la cifra de tiempo total, por qué tarda la suma y no el máximo.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "¿Cuántas peticiones HTTP hace el navegador para recibir una página con tres fronteras de Suspense?",
+    options: [
+      "Cuatro: una para el shell y una por frontera",
+      "Una: los fragmentos llegan en la misma respuesta",
+      "Depende del número de Client Components",
+      "Tres"
+    ],
+    answer: 1,
+    why: "El streaming usa una sola respuesta HTTP que se mantiene abierta mientras React envía fragmentos de HTML."
+  },
+  {
+    question: "Dentro de un <Suspense>, un componente hace await a() y luego await b(), independientes. ¿Cuánto tarda?",
+    options: [
+      "max(a, b), porque Suspense paraleliza",
+      "a + b, porque los await son secuenciales",
+      "Cero, se resuelven en el build",
+      "min(a, b)"
+    ],
+    answer: 1,
+    why: "Suspense desacopla del resto de la página, pero el código dentro del componente sigue siendo secuencial."
+  },
+  {
+    question: "Un componente dentro de Suspense llama a notFound() cuando el stream ya empezó. ¿Qué código HTTP recibe el cliente?",
+    options: [
+      "404",
+      "El que ya se envió (normalmente 200), y Next.js añade un meta robots noindex",
+      "500",
+      "302"
+    ],
+    answer: 1,
+    why: "Las cabeceras viajan con los primeros bytes; después no pueden cambiar."
+  }
+]} />

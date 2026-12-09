@@ -1,0 +1,65 @@
+Con el modelo de Cache Components no eliges una estrategia por **página**: la eliges por **fragmento de UI**. Una página típica de e-commerce mezcla cuatro orígenes sin conflicto. El trabajo es hacer la pregunta correcta para cada pieza.
+
+## El árbol de decisión
+
+Recórrelo de arriba abajo para cada componente que obtiene datos. La primera respuesta afirmativa decide.
+
+1. **¿El dato solo existe en el navegador?** (geolocalización, `localStorage`, tamaño de pantalla, estado de un editor) → <OriginBadge origin="client" /> Client Component.
+2. **¿Cambia de forma continua y el usuario debe verlo cambiar sin recargar?** (cotizaciones, chat, progreso) → <OriginBadge origin="client" /> con polling, SWR o WebSockets, idealmente con un valor inicial servido desde el servidor.
+3. **¿Depende de quién pide?** (cookie, sesión, cabeceras, `searchParams`) →
+   - ¿El trabajo pesado depende solo de un valor derivado (idioma, plan, región)? Lee ese valor en la petición y pásalo a una función con `'use cache'`. <OriginBadge origin="request" /> + <OriginBadge origin="cache" />
+   - Si no → <OriginBadge origin="request" /> dentro de `<Suspense>`.
+4. **¿Debe ser exacto al segundo para todos?** (stock de una venta flash, estado de un pago) → <OriginBadge origin="request" /> con `connection()` o una consulta sin caché, dentro de `<Suspense>`.
+5. **¿Cambia, pero tolera minutos u horas de retraso?** → <OriginBadge origin="cache" /> `'use cache'` + `cacheLife` apropiado.
+6. **¿Cambia solo cuando alguien edita?** (CMS, configuración) → <OriginBadge origin="cache" /> `'use cache'` + `cacheLife('max')` + `cacheTag` y revalidación bajo demanda desde un webhook o una Server Action.
+7. **¿Cambia solo con cada deploy?** → <OriginBadge origin="build" /> código predecible. No hay que hacer nada.
+
+## Un caso completo: ficha de producto
+
+| Fragmento | Pregunta decisiva | Implementación |
+| --- | --- | --- |
+| Navegación, footer | Cambia con el deploy | Estático |
+| Nombre, fotos, descripción | Cambia cuando el equipo edita | `'use cache'` + `cacheLife('max')` + `cacheTag('producto-ID')` |
+| Precio | Cambia varias veces al día | `'use cache'` + `cacheLife('hours')` |
+| Stock | Debe ser exacto ahora | `<Suspense>` + consulta sin caché |
+| "Hola, Ana" y carrito | Depende de la cookie | `<Suspense>` + `cookies()` |
+| Selector de talla interactivo | Estado de UI | Client Component (recibe tallas como props) |
+| "Personas viendo esto ahora" | Cambia continuamente | Client Component con polling |
+
+## Errores de criterio frecuentes
+
+<Callout kind="cuidado" title="Cachear datos del usuario sin incluirlo en la clave">
+Si un componente con `'use cache'` obtiene "los pedidos del usuario actual" leyendo la sesión dentro de una función que no recibe el id como argumento, el riesgo es servir los pedidos de uno a otro. Next.js impide leer `cookies()` dentro de `'use cache'` precisamente por esto: los datos de la petición deben entrar como **argumentos**, que forman la clave. Para casos donde refactorizar no es práctico existe `'use cache: private'`, que nunca se guarda en cachés compartidas del servidor.
+</Callout>
+
+- **Hacer CSR por costumbre de SPA.** Si el servidor puede obtener el dato, obtenerlo ahí elimina un viaje completo y mejora el LCP.
+- **Poner un `<Suspense>` gigante en el layout.** Funciona, pero renuncia al shell. Las fronteras deben ser tan pequeñas como el dato que esperan.
+- **`cacheLife('seconds')` para "casi tiempo real".** Ese perfil saca el resultado del prerender; si lo que necesitas es tiempo real, probablemente quieras el cliente.
+- **Confiar en `revalidatePath` para todo.** Invalida mucho más de lo necesario. Las etiquetas (`cacheTag`) son más precisas.
+
+<LabLink slug="simulador">Prueba el simulador: describe un fragmento de UI y te propone el origen y el código.</LabLink>
+
+<Quiz items={[
+  {
+    question: "El banner de una campaña lo cambia marketing desde un CMS una vez por semana. ¿Qué eliges?",
+    options: [
+      "SSR con connection()",
+      "'use cache' + cacheLife('max') + cacheTag y revalidación con webhook",
+      "Client Component con polling",
+      "Estático puro sin caché"
+    ],
+    answer: 1,
+    why: "Cambia por edición, no por tiempo: vida larga y revalidación bajo demanda."
+  },
+  {
+    question: "El total del carrito depende de la cookie de sesión. ¿Qué eliges?",
+    options: [
+      "'use cache' leyendo cookies() dentro",
+      "Runtime API dentro de <Suspense>",
+      "Estático",
+      "generateStaticParams"
+    ],
+    answer: 1,
+    why: "Depende de quién pide: dinámico y aislado en su propia frontera para no bloquear el shell."
+  }
+]} />

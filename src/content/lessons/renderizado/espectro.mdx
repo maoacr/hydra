@@ -1,0 +1,98 @@
+Durante años la pregunta fue *"¿esta página es estática o dinámica?"*. En Next.js 16 esa pregunta ya no tiene una sola respuesta por página. La respuesta correcta es por **componente**: una misma ruta puede tener un encabezado generado en el build, un listado que sale de caché y un saludo personalizado que se calcula en cada petición, todo en una sola respuesta HTML.
+
+Este módulo recorre cada patrón clásico (CSR, SSR, SSG, ISR, Streaming) y termina en Partial Prerendering, que es el modelo por defecto cuando activas Cache Components. La pregunta que lo ordena todo es una sola:
+
+> ¿En qué momento se produce este fragmento de UI?
+
+## Los cuatro orígenes
+
+En Hydra cada fragmento tiene un **origen**, y su color es consistente en todo el sitio:
+
+| Origen | Cuándo se produce | Se reutiliza para… | Ejemplo |
+| --- | --- | --- | --- |
+| <OriginBadge origin="build" /> | Durante `next build` | Todos los usuarios, hasta el próximo deploy | Navegación, textos legales |
+| <OriginBadge origin="cache" /> | La primera vez que se necesita, luego se guarda | Todos los usuarios, hasta que se revalida | Catálogo, posts de un CMS |
+| <OriginBadge origin="request" /> | En el servidor, en cada petición | Solo esa petición | Carrito, saludo con cookie |
+| <OriginBadge origin="client" /> | En el navegador, con JavaScript | Solo esa pestaña | Filtros interactivos, gráficos en vivo |
+
+Los patrones con siglas son combinaciones de estos orígenes aplicadas a una página entera:
+
+- **SSG**: toda la página es <OriginBadge origin="build" />.
+- **ISR**: toda la página es <OriginBadge origin="cache" /> (nace en el build y se regenera después).
+- **SSR**: toda la página es <OriginBadge origin="request" />.
+- **CSR**: el HTML es un cascarón y el contenido es <OriginBadge origin="client" />.
+- **Streaming**: SSR que envía las partes a medida que se resuelven.
+- **PPR**: cada componente elige su origen y todos viajan en la misma respuesta.
+
+## Por qué la frontera bajó al componente
+
+La guía oficial *Rendering Philosophy* describe tres formas de trazar la línea entre estático y dinámico:
+
+1. **Prerender total en el build.** Despliegue trivial (archivos en un CDN), pero cualquier cambio de contenido exige rebuild, y lo dinámico se resuelve en el cliente.
+2. **Frontera por ruta.** Cada ruta es estática o dinámica. Fácil de razonar, pero todo-o-nada: una página casi estática con un único precio en vivo se vuelve dinámica entera, o delega ese precio al cliente.
+3. **Frontera por componente.** Lo que hace Next.js: un static shell que carga al instante y secciones dinámicas que llegan por streaming, sin dividir la página en rutas separadas ni en fetches del cliente.
+
+El costo de la opción 3 no desaparece, se traslada a la infraestructura: necesita streaming, coordinación de caché entre instancias y consistencia entre el HTML y el RSC payload. Por eso Next.js distingue entre *fidelidad funcional* (todo funciona en un servidor Node.js) y *fidelidad de rendimiento* (el shell servido a latencia de CDN depende de la plataforma).
+
+<Callout kind="antes" title="Si vienes de Next.js 13–15">
+En el modelo anterior, leer `cookies()` en cualquier parte del árbol convertía **toda la ruta** en dinámica. Con Cache Components, esa lectura solo afecta al subárbol envuelto en `<Suspense>`; el resto sigue en el static shell. Es el cambio conceptual más importante de esta versión.
+</Callout>
+
+## El mapa: de los términos clásicos a las APIs actuales
+
+Esta tabla es la que vas a consultar mientras lees código real. La columna de la izquierda es cómo se llamaba (y cómo se sigue llamando en entrevistas); la derecha es cómo se escribe hoy con `cacheComponents: true`.
+
+| Patrón | Pages Router | App Router, modelo anterior | App Router con Cache Components |
+| --- | --- | --- | --- |
+| SSG | `getStaticProps` | Ruta sin APIs dinámicas | Código predecible, o `'use cache'` + `cacheLife('max')` |
+| ISR | `getStaticProps` + `revalidate` | `export const revalidate = 60` | `'use cache'` + `cacheLife(...)` + `cacheTag(...)` |
+| SSR | `getServerSideProps` | `cookies()` / `dynamic = 'force-dynamic'` | Runtime API o `connection()` dentro de `<Suspense>` |
+| Rutas dinámicas | `getStaticPaths` | `generateStaticParams` + `dynamicParams` | `generateStaticParams` + App Shell para lo desconocido |
+| CSR | `useEffect` + fetch | Client Component + fetch / SWR | Igual: Client Component + Route Handler o SWR |
+| Streaming | No disponible | `loading.tsx` / `<Suspense>` | Igual, y además define los huecos del PPR |
+
+<Callout kind="nota">
+`export const dynamic`, `export const revalidate` y `dynamicParams` **no están disponibles** con Cache Components. Si los ves en un proyecto, está usando el modelo anterior. La lección [El modelo anterior](/modulos/datos-y-cache/modelo-anterior) existe para que puedas leerlo y migrarlo.
+</Callout>
+
+## Cómo usar este módulo
+
+Cada lección de patrón tiene la misma estructura: qué es, su línea de tiempo, cómo se escribe hoy, sus costos y un laboratorio vivo donde ves el patrón ejecutándose en esta misma app. Los laboratorios no son simulaciones: son rutas reales de Hydra, y cada una muestra un **sello de render** con la hora exacta en que se produjo su HTML. Comparar ese sello entre recargas es la forma más rápida de entender un patrón.
+
+<LabLink slug="ppr">Abre el laboratorio de PPR para ver los cuatro orígenes conviviendo en una sola página.</LabLink>
+
+<Quiz items={[
+  {
+    question: "En el modelo de Cache Components, ¿qué ocurre cuando un componente lee cookies() dentro de un <Suspense>?",
+    options: [
+      "Toda la ruta pasa a renderizarse en cada petición",
+      "Solo ese subárbol se renderiza en la petición; el resto queda en el static shell",
+      "Next.js lanza un error porque cookies() no se permite con Cache Components",
+      "La cookie se lee en el build y se cachea"
+    ],
+    answer: 1,
+    why: "La frontera estático/dinámico es el <Suspense>. Su fallback entra al static shell y el contenido se transmite en la petición."
+  },
+  {
+    question: "¿Cuál es el equivalente actual de getStaticProps con revalidate: 60?",
+    options: [
+      "export const revalidate = 60",
+      "fetch(url, { cache: 'force-cache' })",
+      "'use cache' con cacheLife y, opcionalmente, cacheTag",
+      "Un Client Component con setInterval"
+    ],
+    answer: 2,
+    why: "Con Cache Components el tiempo de vida se declara junto a la función cacheada con cacheLife; export const revalidate pertenece al modelo anterior."
+  },
+  {
+    question: "¿Qué costo introduce trazar la frontera a nivel de componente?",
+    options: [
+      "Más JavaScript en el cliente",
+      "Complejidad de infraestructura: streaming, coordinación y consistencia de caché",
+      "Peor SEO",
+      "Imposibilidad de desplegar en Node.js"
+    ],
+    answer: 1,
+    why: "La guía Rendering Philosophy lo explica: la complejidad pasa del código de la app a la plataforma de hosting."
+  }
+]} />

@@ -1,0 +1,92 @@
+El JavaScript es el recurso más caro que envías: se descarga, se analiza, se compila y se ejecuta, y bloquea la interactividad mientras tanto. En el App Router la primera optimización ya está hecha (los Server Components no envían código); esta lección trata de todo lo demás.
+
+## La regla número uno: menos frontera cliente
+
+Antes de cualquier técnica de carga diferida, revisa las fronteras `"use client"` (lección de su módulo). Mover un `"use client"` un nivel más abajo suele ahorrar más que cualquier `dynamic()`.
+
+## Carga diferida de Client Components
+
+`next/dynamic` combina `React.lazy` y `Suspense`: el chunk del componente se descarga solo cuando se renderiza.
+
+```tsx title="app/informe/visor.tsx"
+"use client";
+
+import dynamic from "next/dynamic";
+import { useState } from "react";
+
+const Grafico = dynamic(() => import("./grafico-pesado"), {
+  loading: () => <p>Cargando gráfico…</p>,
+});
+
+const Mapa = dynamic(() => import("./mapa"), { ssr: false }); // usa window al importarse
+
+export function Visor() {
+  const [abierto, setAbierto] = useState(false);
+  return (
+    <>
+      <button onClick={() => setAbierto(true)}>Ver gráfico</button>
+      {abierto ? <Grafico /> : null} {/* el chunk se pide aquí, no antes */}
+      <Mapa />
+    </>
+  );
+}
+```
+
+- `ssr: false` solo puede usarse **desde un Client Component**.
+- Importar con `dynamic()` un Server Component no lo hace diferido en el cliente (no envía JS de todos modos), aunque sí divide el código de sus Client Components hijos.
+
+### Librerías bajo demanda
+
+Para una librería que solo se usa tras una interacción, impórtala en el manejador:
+
+```tsx
+async function exportarCSV() {
+  const { unparse } = await import("papaparse"); // no está en el bundle inicial
+  descargar(unparse(filas));
+}
+```
+
+## `optimizePackageImports`
+
+Las librerías con "barrel files" (un `index.js` que re-exporta cientos de módulos, típico en iconos) pueden hacer que importar un solo icono arrastre mucho más código del necesario en desarrollo y build. Next.js ya optimiza automáticamente las más conocidas; para otras, añádelas a `optimizePackageImports` en `next.config.ts` para que solo se carguen los módulos que usas.
+
+## Scripts de terceros: `next/script`
+
+```tsx
+import Script from "next/script";
+
+<Script src="https://analytics.example.com/a.js" strategy="afterInteractive" />
+<Script src="https://chat.example.com/widget.js" strategy="lazyOnload" />
+```
+
+| Estrategia | Cuándo carga | Para |
+| --- | --- | --- |
+| `beforeInteractive` | Antes de la hidratación (solo en el layout raíz) | Scripts críticos: detección de bots, consentimiento |
+| `afterInteractive` (por defecto) | Tras algo de hidratación | Analítica, tag managers |
+| `lazyOnload` | En tiempo ocioso del navegador | Chats, widgets sociales |
+| `worker` (experimental) | En un web worker | Scripts pesados no críticos |
+
+## Auditar lo que envías
+
+1. Con Turbopack (v16.1+), `npx next analyze` abre el **Next.js Bundle Analyzer**, integrado con el grafo de módulos: muestra módulos de servidor y cliente y traza por qué se importó cada uno. Para webpack existe `@next/bundle-analyzer`.
+2. DevTools → Network, filtrando por JS, con la caché desactivada: el total transferido en la primera carga es tu presupuesto real.
+3. DevTools → Coverage muestra cuánto del JS descargado no se ejecuta en la carga inicial.
+
+## React Compiler
+
+Next.js 16 soporta de forma estable el **React Compiler** (`reactCompiler: true` en `next.config.ts`, con el plugin de Babel instalado). Memoiza automáticamente componentes y valores, lo que elimina la mayoría de `useMemo`/`useCallback` manuales. No reduce el bundle, pero sí el trabajo de re-render en Client Components complejos. Tiene coste en tiempo de compilación.
+
+<Quiz items={[
+  {
+    question: "¿Desde dónde se puede usar dynamic(..., { ssr: false })?",
+    options: ["Desde un Server Component", "Desde un Client Component", "Desde un Route Handler", "Desde proxy.ts"],
+    answer: 1,
+    why: "Desactivar el SSR de un componente es una decisión del lado cliente."
+  },
+  {
+    question: "¿Qué estrategia de next/script usarías para un widget de chat?",
+    options: ["beforeInteractive", "afterInteractive", "lazyOnload", "Ninguna, un <script> normal"],
+    answer: 2,
+    why: "No es crítico: puede esperar a que el navegador esté ocioso."
+  }
+]} />

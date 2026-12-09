@@ -1,0 +1,140 @@
+Dos convenciones resuelven problemas de UI que en una SPA requieren bastante estado manual: mostrar **varias páginas a la vez** en un mismo layout, y mostrar una ruta **como modal** sin perder el contexto de la página de origen.
+
+## Rutas paralelas: slots con `@carpeta`
+
+Una carpeta con prefijo `@` define un **slot**. No forma parte de la URL; se entrega como prop al layout del mismo nivel, junto a `children` (que es un slot implícito):
+
+```text title="Estructura"
+app/panel/
+├── layout.tsx
+├── page.tsx          → children
+├── @metricas/
+│   └── page.tsx      → prop "metricas"
+└── @actividad/
+    ├── page.tsx      → prop "actividad"
+    └── loading.tsx   ← cada slot tiene su propio loading y error
+```
+
+```tsx title="app/panel/layout.tsx"
+export default function PanelLayout({ children, metricas, actividad }: LayoutProps<"/panel">) {
+  return (
+    <div className="grid grid-cols-3">
+      <main className="col-span-2">{children}</main>
+      <aside>
+        {metricas}
+        {actividad}
+      </aside>
+    </div>
+  );
+}
+```
+
+Lo potente es que **cada slot se transmite y falla de forma independiente**: su propio `loading.tsx`, su propio `error.tsx`. Un panel de métricas lento no bloquea la actividad.
+
+### Renderizado condicional
+
+Como los slots son props, puedes elegir cuál mostrar en el servidor:
+
+```tsx
+export default async function Layout({ admin, usuario }: LayoutProps<"/panel">) {
+  const rol = await getRol(); // lee la sesión
+  return rol === "admin" ? admin : usuario;
+}
+```
+
+### `default.tsx` y la pregunta del refresh
+
+Cada slot sigue su propio estado de navegación. Si navegas a `/panel/configuracion` y solo `children` tiene esa subruta:
+
+- En una **navegación cliente**, los otros slots mantienen lo que mostraban.
+- En una **carga completa** (refresh), Next.js no puede saber qué mostraban; busca `default.tsx` en cada slot sin coincidencia. Si no existe, renderiza un 404.
+
+Por eso conviene crear `default.tsx` (aunque devuelva `null`) en cada slot. Es la causa número uno de "funciona al navegar y da 404 al recargar".
+
+## Rutas interceptadas: `(.)ruta`
+
+Interceptar significa: cuando llegas a una ruta **desde dentro de la app**, mostrar otra cosa en su lugar (típicamente un modal), pero si llegas **directamente** (URL compartida, refresh), mostrar la página real.
+
+| Convención | Intercepta |
+| --- | --- |
+| `(.)foto` | segmento del mismo nivel |
+| `(..)foto` | un nivel arriba |
+| `(..)(..)foto` | dos niveles arriba |
+| `(...)foto` | desde la raíz de `app` |
+
+Los niveles se cuentan por **segmentos de ruta**, no por carpetas del sistema de archivos (los slots `@` y los grupos `()` no cuentan).
+
+## El patrón completo: modal con URL propia
+
+Combinando ambos tienes el modal ideal: tiene URL compartible, se cierra con el botón atrás, sobrevive al refresh mostrando la página completa y no pierde el feed de fondo.
+
+```text title="Estructura"
+app/
+├── layout.tsx            ← recibe { children, modal }
+├── @modal/
+│   ├── default.tsx       ← return null
+│   └── (.)foto/[id]/
+│       └── page.tsx      ← el modal
+├── foto/[id]/
+│   └── page.tsx          ← la página completa
+└── page.tsx              ← el feed con <Link href="/foto/1">
+```
+
+```tsx title="app/@modal/(.)foto/[id]/page.tsx"
+import { Modal } from "@/components/modal";
+
+export default async function FotoModal({ params }: PageProps<"/foto/[id]">) {
+  const { id } = await params;
+  return (
+    <Modal>
+      <Foto id={id} />
+    </Modal>
+  );
+}
+```
+
+```tsx title="components/modal.tsx"
+"use client";
+import { useRouter } from "next/navigation";
+
+export function Modal({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  return (
+    <dialog open onClose={() => router.back()}>
+      {children}
+      <button onClick={() => router.back()}>Cerrar</button>
+    </dialog>
+  );
+}
+```
+
+Cerrar con `router.back()` hace que la URL vuelva a la del feed, y como el slot `@modal` vuelve a su `default.tsx`, el modal desaparece.
+
+<Callout kind="cuidado" title="Cerrar el modal al navegar a otra ruta">
+Si desde el modal navegas con `<Link>` a una ruta que no tiene coincidencia en `@modal`, el slot conserva su estado activo y el modal seguiría visible. Para cerrarlo, añade una ruta catch-all en el slot (`@modal/[...catchAll]/page.tsx` que devuelva `null`).
+</Callout>
+
+<Quiz items={[
+  {
+    question: "Funciona al navegar, pero al recargar /panel/configuracion obtienes un 404. ¿Causa más probable?",
+    options: [
+      "Falta generateStaticParams",
+      "Un slot paralelo sin coincidencia para esa subruta y sin default.tsx",
+      "El layout es Client Component",
+      "La caché del router"
+    ],
+    answer: 1,
+    why: "En una carga completa, cada slot sin coincidencia usa default.tsx; si no existe, 404."
+  },
+  {
+    question: "Un usuario abre directamente la URL /foto/3 que en la app se muestra como modal interceptado. ¿Qué ve?",
+    options: [
+      "El modal sobre una página en blanco",
+      "La página completa de app/foto/[id]",
+      "Un error",
+      "El feed con el modal encima"
+    ],
+    answer: 1,
+    why: "La intercepción solo ocurre en navegaciones dentro de la app; la carga directa usa la ruta real."
+  }
+]} />

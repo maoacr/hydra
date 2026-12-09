@@ -1,0 +1,200 @@
+**Partial Prerendering** es la síntesis de todo el módulo. Una ruta se divide en un **static shell**, prerenderizado en el build y servible desde un CDN, y **huecos dinámicos** que se renderizan en la petición y llegan por streaming en la misma respuesta. Con `cacheComponents: true` no es una opción que actives: es simplemente cómo se renderiza cada ruta.
+
+<Timeline pattern="ppr" />
+
+## Qué entra al static shell
+
+Durante `next build`, Next.js recorre el árbol de cada ruta. Lo que pasa con cada componente depende de lo que hace:
+
+| El componente… | Resultado en el prerender | Origen |
+| --- | --- | --- |
+| Solo hace trabajo predecible (imports, cálculos, `fs` síncrono) | Su HTML entra al shell | <OriginBadge origin="build" /> |
+| Usa `'use cache'` con un tiempo de vida no corto | Se ejecuta, se cachea y su HTML entra al shell | <OriginBadge origin="cache" /> |
+| Está dentro de `<Suspense>` y lee Runtime APIs o datos sin caché | Entra el **fallback**; el contenido se transmite en la petición | <OriginBadge origin="request" /> |
+| Lee Runtime APIs o datos sin caché **fuera** de `<Suspense>` | Error de validación: la ruta no tendría shell | — |
+
+El resultado se guarda como dos artefactos: el **HTML** para visitas directas y el **RSC payload** para navegaciones en el cliente. Así, tanto si el usuario llega desde Google como si hace clic en un `<Link>`, recibe contenido renderizado al instante.
+
+## Un ejemplo con los tres orígenes del servidor
+
+```tsx title="app/tienda/page.tsx"
+import { Suspense } from "react";
+import { cookies } from "next/headers";
+import { cacheLife, cacheTag } from "next/cache";
+
+export default function Tienda() {
+  return (
+    <>
+      {/* BUILD: estático, sin datos */}
+      <header>
+        <h1>Tienda</h1>
+      </header>
+
+      {/* CACHÉ: igual para todos, entra al shell */}
+      <Destacados />
+
+      {/* PETICIÓN: depende de la cookie del usuario */}
+      <Suspense fallback={<CarritoSkeleton />}>
+        <Carrito />
+      </Suspense>
+    </>
+  );
+}
+
+async function Destacados() {
+  "use cache";
+  cacheLife("hours");
+  cacheTag("destacados");
+  const productos = await db.producto.findMany({ where: { destacado: true } });
+  return <Grid productos={productos} />;
+}
+
+async function Carrito() {
+  const sesion = (await cookies()).get("sesion")?.value;
+  const items = await getCarrito(sesion);
+  return <ResumenCarrito items={items} />;
+}
+```
+
+<Callout kind="antes" title="El cambio de fondo">
+En el modelo anterior, el `cookies()` de `Carrito` habría vuelto dinámica la ruta completa: encabezado y destacados se renderizarían en cada petición. Aquí solo el carrito espera; todo lo demás sale del CDN.
+</Callout>
+
+## Maximizar el shell: empujar el `await` hacia abajo
+
+La regla que más rendimiento da en este modelo: **cuanto más profundo esté el trabajo asíncrono en el árbol, más parte de la página se prerenderiza**. El caso típico son los `params` de un layout:
+
+<Columns>
+<Column title="Antes: todo el layout depende de la URL">
+
+```tsx
+export default async function Layout({ children, params }) {
+  const { slug } = await params; // bloquea el layout entero
+  return (
+    <div>
+      <Sidebar />
+      <h1>{slug}</h1>
+      {children}
+    </div>
+  );
+}
+```
+
+</Column>
+<Column title="Después: solo el título espera">
+
+```tsx
+export default function Layout({ children, params }) {
+  return (
+    <div>
+      <Sidebar />
+      <Suspense fallback={<h1>…</h1>}>
+        {params.then(({ slug }) => <h1>{slug}</h1>)}
+      </Suspense>
+      {children}
+    </div>
+  );
+}
+```
+
+</Column>
+</Columns>
+
+En la segunda versión, `Sidebar`, `children` y el fallback forman parte del shell. Lo mismo aplica a `cookies()`, `headers()`, `searchParams` y cualquier `fetch`: pasa la **promesa** hacia abajo y haz el `await` en el componente que de verdad necesita el valor.
+
+### Extraer lo dinámico y cachear lo demás
+
+Cuando un componente necesita un dato de la petición solo para elegir *qué* mostrar, puedes separar la lectura (dinámica) del trabajo pesado (cacheable). El valor extraído se convierte en parte de la clave de caché:
+
+```tsx
+async function Perfil() {
+  const idioma = (await cookies()).get("idioma")?.value ?? "es"; // petición
+  return <Catalogo idioma={idioma} />;
+}
+
+async function Catalogo({ idioma }: { idioma: string }) {
+  "use cache"; // una entrada de caché por idioma
+  cacheLife("days");
+  return <Lista items={await getCatalogo(idioma)} />;
+}
+```
+
+## Valores no deterministas
+
+`Date.now()`, `Math.random()` y `crypto.randomUUID()` dan un valor distinto cada vez, así que Next.js te obliga a elegir:
+
+- **Uno por petición**: `await connection()` antes de generarlo y el componente dentro de `<Suspense>`.
+- **Uno compartido**: generarlo dentro de `'use cache'`; todos ven el mismo hasta que se revalide.
+
+`performance.now()` queda fuera de esta regla: es para telemetría, no para renderizar.
+
+## Navegaciones instantáneas y el App Shell
+
+Con **Partial Prefetching** (`partialPrefetching: true`), cada `<Link>` prefetchea el **App Shell** de su destino: la parte que no depende de la URL. Al hacer clic, ese shell ya está en el navegador y se muestra de inmediato mientras llega el resto. Si quieres que el prefetch incluya también el contenido cacheado que depende de `params` o `searchParams` del enlace, usas `<Link prefetch={true}>`, que cuesta una invocación del servidor por enlace prefetcheado.
+
+Las piezas de vida corta tienen reglas propias: un `stale` menor a 30 s excluye el resultado del prerender; entre 30 s y 5 min, se incluye en el prerender pero no en el App Shell.
+
+<Callout kind="produccion" title="Fidelidad de rendimiento">
+En un servidor Node.js todo esto funciona. Que el shell se sirva desde el borde a latencia de CDN y el servidor "reanude" el render de los huecos requiere integración de la plataforma (la guía *PPR Platform Guide* lo detalla). Es la diferencia entre fidelidad funcional y de rendimiento que vimos en la primera lección del módulo.
+</Callout>
+
+## Validación: el compilador como aliado
+
+Cada ruta debe producir un static shell. Si no es posible, Next.js no adivina: el overlay de desarrollo te muestra un *insight* con el nombre de la ruta y las salidas posibles (envolver en `<Suspense>`, cachear con `'use cache'`, o mover el acceso). Desde 16.x valida además las **navegaciones cliente**, porque una frontera de `<Suspense>` que cubre una visita directa puede no estar presente durante una transición entre rutas.
+
+<LabLink slug="ppr" />
+
+<Challenge title="Agranda el shell del laboratorio">
+
+1. En `src/app/lab/ppr/page.tsx`, el bloque de preferencias lee una cookie. Pásale el tema extraído a un componente con `'use cache'` y comprueba que ahora hay una entrada de caché por tema.
+2. Añade al encabezado estático un `new Date().toISOString()` sin más. Lee el insight que aparece en desarrollo y resuélvelo de las dos formas posibles.
+3. Ejecuta `npm run build` y confirma que `/lab/ppr` aparece con el símbolo `◐`.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "¿Qué parte de un <Suspense> que envuelve un componente con cookies() se incluye en el static shell?",
+    options: [
+      "Nada",
+      "El fallback",
+      "El componente renderizado con una cookie vacía",
+      "Todo, la cookie se resuelve en el build"
+    ],
+    answer: 1,
+    why: "El fallback es parte del shell; el contenido se renderiza y transmite en la petición."
+  },
+  {
+    question: "Un layout hace await params al inicio. ¿Qué consecuencia tiene para el shell?",
+    options: [
+      "Ninguna",
+      "Todo el layout pasa a depender de la URL, y si el param no se conoce en el build, no puede prerenderizarse",
+      "El layout se vuelve Client Component",
+      "Se desactiva el streaming"
+    ],
+    answer: 1,
+    why: "Leer params arriba liga todo lo de abajo a la URL. Pasar la promesa y esperarla más abajo deja el resto en el shell."
+  },
+  {
+    question: "Lees el idioma de una cookie y con él consultas un catálogo costoso. ¿Cuál es el mejor patrón?",
+    options: [
+      "Poner 'use cache' en el componente que lee la cookie",
+      "Leer la cookie en un componente dinámico y pasar el idioma como argumento a un componente con 'use cache'",
+      "Leer la cookie en un Client Component",
+      "Usar connection() en el catálogo"
+    ],
+    answer: 1,
+    why: "El valor extraído forma parte de la clave de caché: una entrada por idioma, compartida entre usuarios."
+  },
+  {
+    question: "¿Qué prefetchea por defecto un <Link> con Partial Prefetching?",
+    options: [
+      "La página completa",
+      "Nada",
+      "El App Shell de la ruta destino",
+      "Solo el JavaScript"
+    ],
+    answer: 2,
+    why: "El App Shell es lo que no depende de la URL. prefetch={true} amplía el prefetch al contenido cacheado que sí depende de ella."
+  }
+]} />

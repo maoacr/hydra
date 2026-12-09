@@ -1,26 +1,299 @@
 @import "tailwindcss";
 
+/* ---------------------------------------------------------------------------
+   Tokens de diseño de Hydra · dark mode con la paleta de Next.js
+   - Negro puro de fondo y grises de la escala Geist (la de nextjs.org /
+     vercel.com) para superficies, bordes y texto.
+   - Cuatro colores de ORIGEN, tomados de la escala Geist para fondo oscuro.
+     Codifican cuándo se genera la UI; nunca se usan como decoración.
+   - "ink" es el color de primer plano y "paper" el de fondo: los botones
+     primarios (bg-ink text-paper) quedan blancos sobre negro, como en Next.js.
+   ------------------------------------------------------------------------- */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+
+  --paper: #000000;
+  --surface: #0a0a0a;
+  --ink: #ededed;
+  --ink-soft: #b4b4b4;
+  --muted: #8f8f8f;
+  --rule: #262626;
+  --rule-strong: #3d3d3d;
+  --code-bg: #0f0f0f;
+  --code-ink: #ededed;
+
+  --origin-build: #52a8ff;
+  --origin-cache: #ffb224;
+  --origin-request: #ff6b9a;
+  --origin-client: #2fd6b6;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-code: var(--code-bg);
+  --color-build: var(--origin-build);
+  --color-cache: var(--origin-cache);
+  --color-request: var(--origin-request);
+  --color-client: var(--origin-client);
+
+  --font-display: "Archivo Variable", "Arial Narrow", sans-serif;
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html {
+  background:
+    radial-gradient(ellipse 70% 38% at 50% -6%, rgb(82 168 255 / 0.09), transparent 70%) no-repeat,
+    var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  scroll-padding-top: 5rem;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--origin-build) 35%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--origin-build);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* Display: Archivo expandido. Se usa solo en titulares y wordmark. */
+.display {
+  font-family: var(--font-display);
+  font-variation-settings: "wdth" 125;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 0.98;
+}
+.display-wide {
+  font-family: var(--font-display);
+  font-variation-settings: "wdth" 112;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* ---------------------------------------------------------------------------
+   Prosa de lecciones (MDX)
+   ------------------------------------------------------------------------- */
+.lesson {
+  font-size: 1.03rem;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+.lesson > * + * {
+  margin-top: 1.15em;
+}
+.lesson h2:not(.not-prose *) {
+  font-family: var(--font-display);
+  font-variation-settings: "wdth" 112;
+  font-weight: 750;
+  font-size: 1.6rem;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin-top: 2.6em;
+  padding-top: 1.1em;
+  border-top: 1px solid var(--rule);
+}
+.lesson h3:not(.not-prose *) {
+  font-weight: 600;
+  font-size: 1.15rem;
+  color: var(--ink);
+  margin-top: 2em;
+}
+.lesson h2 + *:not(.not-prose *),
+.lesson h3 + *:not(.not-prose *) {
+  margin-top: 0.6em;
+}
+.lesson strong:not(.not-prose *) {
+  color: var(--ink);
+  font-weight: 600;
+}
+.lesson a:not(.not-prose *) {
+  color: var(--origin-build);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.lesson a:not(.not-prose *):hover {
+  text-decoration-thickness: 2px;
+}
+.lesson ul:not(.not-prose *),
+.lesson ol:not(.not-prose *) {
+  padding-left: 1.3em;
+}
+.lesson ul:not(.not-prose *) {
+  list-style: square;
+}
+.lesson ol:not(.not-prose *) {
+  list-style: decimal;
+}
+.lesson li + li:not(.not-prose *) {
+  margin-top: 0.4em;
+}
+.lesson li:not(.not-prose *)::marker {
+  color: var(--rule-strong);
+}
+.lesson blockquote:not(.not-prose *) {
+  border-left: 3px solid var(--ink);
+  padding-left: 1rem;
+  color: var(--ink);
+  font-style: italic;
+}
+.lesson hr:not(.not-prose *) {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 2.5em 0;
+}
+
+/* Código inline */
+.lesson :not(pre) > code:not(.not-prose *) {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  border: 1px solid var(--rule);
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+  color: var(--ink);
+}
+
+/* Tablas (remark-gfm) */
+.lesson table:not(.not-prose *) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  display: block;
+  overflow-x: auto;
+}
+.lesson th:not(.not-prose *) {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 500;
+  border-bottom: 1px solid var(--rule-strong);
+  padding: 0.5rem 0.75rem 0.5rem 0;
+}
+.lesson td:not(.not-prose *) {
+  border-bottom: 1px solid var(--rule);
+  padding: 0.6rem 0.75rem 0.6rem 0;
+  vertical-align: top;
+}
+
+/* Bloques de código (rehype-pretty-code + vitesse-dark) */
+figure[data-rehype-pretty-code-figure],
+.code-frame {
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-top: 1.4em;
+  margin-bottom: 1.4em;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+}
+[data-rehype-pretty-code-title] {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+[data-rehype-pretty-code-title]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--rule-strong);
+}
+figure[data-rehype-pretty-code-figure] pre,
+.code-frame pre {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.7;
+  overflow-x: auto;
+  padding: 1rem 0;
+  color: var(--code-ink);
+}
+figure[data-rehype-pretty-code-figure] code,
+.code-frame code {
+  display: grid;
+  min-width: 100%;
+}
+figure[data-rehype-pretty-code-figure] [data-line],
+.code-frame .line {
+  padding: 0 1.1rem;
+  border-left: 3px solid transparent;
+}
+figure[data-rehype-pretty-code-figure] [data-highlighted-line] {
+  background: rgb(82 168 255 / 0.1);
+  border-left-color: var(--origin-build);
+}
+figure[data-rehype-pretty-code-figure] [data-highlighted-chars] {
+  background: rgb(82 168 255 / 0.2);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.code-frame pre.shiki {
+  background: transparent !important;
+}
+
+/* Animación del fallback de Suspense en laboratorios */
+@keyframes scan {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ink) 6%, transparent) 25%,
+    color-mix(in srgb, var(--ink) 12%, transparent) 50%,
+    color-mix(in srgb, var(--ink) 6%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: scan 1.4s linear infinite;
+  border-radius: 6px;
+}
+
+/* Las líneas vacías de Shiki son <span> sin contenido: sin esto colapsan
+   y el código pierde sus líneas en blanco. */
+.code-frame .line:empty::before,
+figure[data-rehype-pretty-code-figure] [data-line]:empty::before {
+  content: " ";
 }

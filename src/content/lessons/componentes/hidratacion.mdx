@@ -1,0 +1,90 @@
+El HTML que envía el servidor se ve completo pero es inerte: los botones no responden. **Hidratar** es el proceso por el que React, ya en el navegador, recorre ese HTML, lo asocia a su árbol de componentes y adjunta los event handlers, sin volver a crear el DOM.
+
+## La secuencia
+
+1. Llega el HTML y el navegador lo pinta (FCP).
+2. Se descargan los chunks de los Client Components presentes en la página.
+3. React lee el RSC payload incrustado en el documento para reconstruir el árbol.
+4. React renderiza los Client Components **en el navegador** y compara el resultado con el DOM existente.
+5. Si coincide, adjunta listeners y la isla queda interactiva. A partir de aquí se ejecutan los `useEffect`.
+
+Con streaming, la hidratación es **selectiva**: cada frontera de `<Suspense>` se hidrata de forma independiente cuando llegan su HTML y su código, y React prioriza la que recibe interacción del usuario.
+
+Los Server Components **no se hidratan**: no tienen código en el cliente. Por eso una página con poca interactividad hidrata muy rápido: solo hay unas pocas islas.
+
+## El mismatch de hidratación
+
+El paso 4 exige que el render en el navegador produzca **el mismo HTML** que en el servidor. Cuando no coincide, React lo reporta como error y descarta el HTML del servidor para esa parte, renderizando desde cero en el cliente.
+
+Causas típicas:
+
+- Fechas y horas formateadas con la zona horaria local (el servidor y el usuario están en zonas distintas).
+- `Math.random()` o ids generados en el render. Para ids, usa `useId()`.
+- Lecturas de `window`, `localStorage` o `navigator` durante el render.
+- HTML inválido (`<div>` dentro de `<p>`), que el navegador "corrige" y deja distinto.
+- Extensiones del navegador que modifican el DOM antes de la hidratación.
+
+<Callout kind="nota" title="Un caso real en este sitio">
+El sello de render de los laboratorios muestra la hora. Formatearla con `getHours()` daría un valor en la zona horaria del servidor y otro en la tuya: mismatch garantizado. Por eso `RenderStamp` formatea en UTC hasta que el componente se monta, y solo después cambia a tu hora local. Puedes verlo en `src/components/render-stamp.tsx`.
+</Callout>
+
+## Patrones correctos para valores que solo existen en el cliente
+
+**1. Mostrar después de montar.** El primer render (servidor e hidratación) usa un valor neutro; un efecto lo actualiza:
+
+```tsx
+"use client";
+import { useEffect, useState } from "react";
+
+export function HoraLocal({ iso }: { iso: string }) {
+  const [texto, setTexto] = useState<string | null>(null);
+  useEffect(() => setTexto(new Date(iso).toLocaleTimeString()), [iso]);
+  return <time dateTime={iso}>{texto ?? "—"}</time>;
+}
+```
+
+La variante sin efecto usa `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)`: durante el SSR y la hidratación React usa `getServerSnapshot` (ambos renders coinciden) y justo después lee `getSnapshot` en el cliente. Es el patrón que usa el laboratorio, en `src/app/lab/hidratacion/relojes.tsx`.
+
+**2. `suppressHydrationWarning`** en un único elemento cuando la diferencia es esperada e inofensiva (un timestamp). Solo afecta a ese nivel, no a sus hijos. Es una válvula, no una solución general.
+
+**3. Evitar el flash del tema.** Para tema oscuro guardado en `localStorage`, el patrón documentado es un script inline en el `<head>` que aplica la clase antes del primer pintado, junto con `suppressHydrationWarning` en `<html>`. La guía *Preventing Flash Before Hydration* lo explica en detalle.
+
+**4. No renderizar en el servidor.** Para componentes que dependen por completo del navegador (un mapa que toca `window` al importarse), `next/dynamic` con `ssr: false` desde un Client Component.
+
+<LabLink slug="hidratacion" />
+
+<Quiz items={[
+  {
+    question: "¿Qué hace React cuando detecta un mismatch de hidratación?",
+    options: [
+      "Lo ignora silenciosamente",
+      "Reporta el error y vuelve a renderizar esa parte desde cero en el cliente",
+      "Recarga la página",
+      "Vuelve a pedir el HTML al servidor"
+    ],
+    answer: 1,
+    why: "El HTML del servidor no es fiable para esa parte, así que React lo descarta y renderiza en el cliente."
+  },
+  {
+    question: "Necesitas un id para asociar un label y un input en un Client Component. ¿Qué usas?",
+    options: [
+      "Math.random()",
+      "crypto.randomUUID() en el render",
+      "useId()",
+      "Date.now()"
+    ],
+    answer: 2,
+    why: "useId genera el mismo id en servidor y cliente."
+  },
+  {
+    question: "¿Se hidratan los Server Components?",
+    options: [
+      "Sí, como cualquier componente",
+      "No: no tienen código en el cliente; solo se hidratan los Client Components",
+      "Solo los async",
+      "Solo dentro de Suspense"
+    ],
+    answer: 1,
+    why: "La hidratación adjunta interactividad, y los Server Components no la tienen."
+  }
+]} />

@@ -1,0 +1,102 @@
+**Proxy** es código que se ejecuta **antes** de que una petición llegue a la ruta. Desde Next.js 16 es el nuevo nombre de Middleware: la funcionalidad es la misma, pero el nombre describe mejor lo que es, una frontera de red delante de tu app.
+
+## La convención
+
+Un único `proxy.ts` en la raíz del proyecto (o en `src/`, al nivel de `app/`). Exporta una función `proxy` (o un `default`) y, opcionalmente, un `config` con el `matcher`:
+
+```ts title="src/proxy.ts"
+import { NextResponse, type NextRequest } from "next/server";
+
+export function proxy(request: NextRequest) {
+  // Reescritura A/B: la URL visible no cambia
+  if (request.nextUrl.pathname === "/lab/proxy/experimento") {
+    const variante = request.cookies.get("lab-variante")?.value === "b" ? "b" : "a";
+    return NextResponse.rewrite(new URL(`/lab/proxy/variante-${variante}`, request.url));
+  }
+
+  // Cabecera de petición que la página podrá leer con headers()
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-hydra-proxy", new Date().toISOString());
+  return NextResponse.next({ request: { headers: requestHeaders } });
+}
+
+export const config = {
+  matcher: ["/lab/proxy/:path*"],
+};
+```
+
+Solo se admite un archivo `proxy.ts` por proyecto, pero puedes organizar la lógica en módulos e importarlos desde él.
+
+## Qué puede devolver
+
+| Respuesta | Efecto |
+| --- | --- |
+| `NextResponse.next()` | Continúa hacia la ruta, opcionalmente con cabeceras de petición o respuesta modificadas |
+| `NextResponse.rewrite(url)` | Sirve otra ruta **sin cambiar la URL** del navegador |
+| `NextResponse.redirect(url)` | Responde con una redirección |
+| `new Response(...)` / `NextResponse.json(...)` | Responde directamente sin llegar a la ruta |
+
+En cualquiera puedes leer y escribir cookies (`request.cookies`, `response.cookies`).
+
+## El matcher
+
+Define en qué rutas se ejecuta. Sin él, Proxy corre en **todas** las peticiones, incluidos assets estáticos, lo cual es costoso. Admite patrones con parámetros (`/blog/:slug`), comodines (`:path*`), expresiones regulares y condiciones sobre cabeceras o cookies (`has`, `missing`). El patrón habitual para excluir assets:
+
+```ts
+export const config = {
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],
+};
+```
+
+## Runtime
+
+Proxy usa el **runtime de Node.js por defecto** (desde 16.0). La opción `runtime` no está disponible en el archivo de Proxy y definirla lanza un error.
+
+## Lo que Proxy no es
+
+La documentación es tajante en tres puntos:
+
+- **No es para obtener datos lentos.** Se ejecuta en cada petición que coincide con el matcher, antes de todo lo demás. Cualquier latencia aquí se suma a cada página.
+- **No es tu capa de autorización.** Sirve para comprobaciones *optimistas* (¿hay cookie de sesión? si no, redirige a login), pero la verificación real debe estar cerca de los datos: en la capa de acceso a datos, en las Server Actions y en los Route Handlers.
+- **Las directivas no aplican.** `'use cache'` y `'use server'` no tienen efecto en Proxy, y las opciones de caché de `fetch` tampoco cachean. Para reutilizar datos usa un almacén externo.
+
+Para redirecciones simples y fijas, prefiere `redirects` en `next.config.ts`: no ejecutan código por petición.
+
+<Callout kind="antes" title="Migrar desde middleware.ts">
+Renombra el archivo a `proxy.ts` y la función a `proxy`. Existe un codemod oficial. `middleware.ts` sigue funcionando pero está deprecado.
+</Callout>
+
+<LabLink slug="proxy" />
+
+<Challenge title="Añade una regla de geolocalización simulada">
+
+1. En `src/proxy.ts`, si la petición trae `?pais=co` en `/lab/proxy`, guarda una cookie `lab-pais=co` y redirige a la misma URL sin el parámetro.
+2. En `src/app/lab/proxy/page.tsx`, muestra el país leído de la cookie dentro del bloque dinámico.
+3. Comprueba en DevTools → Network la respuesta 307 y la cabecera `set-cookie`.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "¿Qué hace NextResponse.rewrite?",
+    options: [
+      "Redirige con un 307",
+      "Sirve el contenido de otra ruta sin cambiar la URL visible",
+      "Reescribe el HTML de la respuesta",
+      "Cambia el método HTTP"
+    ],
+    answer: 1,
+    why: "El navegador sigue mostrando la URL original; el servidor resuelve otra ruta."
+  },
+  {
+    question: "¿Por qué no basta con comprobar la sesión en Proxy?",
+    options: [
+      "Porque Proxy no puede leer cookies",
+      "Porque es una comprobación optimista; la autorización debe estar cerca de los datos (DAL, acciones, handlers)",
+      "Porque Proxy solo corre en desarrollo",
+      "Sí basta"
+    ],
+    answer: 1,
+    why: "Proxy no protege las Server Actions ni las lecturas de datos por sí solo; la documentación lo desaconseja como solución de autorización."
+  }
+]} />
