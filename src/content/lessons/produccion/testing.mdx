@@ -1,0 +1,117 @@
+Testear una app de Next.js no es distinto de testear cualquier app de React... salvo por una pieza: los **Server Components asíncronos**. Esta lección explica qué tipo de test conviene a cada capa y cómo configurarlo.
+
+## Los tipos de test, según la documentación
+
+| Tipo | Qué prueba | Herramienta típica |
+| --- | --- | --- |
+| **Unitario** | Una función, un hook o un componente aislado | Vitest, Jest |
+| **De componente** | Cómo se renderiza un componente, sus props y eventos | Vitest/Jest + Testing Library |
+| **De integración** | Varias unidades juntas (componentes + hooks + funciones) | Vitest/Jest + Testing Library |
+| **End-to-end (E2E)** | Flujos de usuario reales en un navegador | Playwright, Cypress |
+| **Snapshot** | Que la salida renderizada no cambie sin querer | Vitest, Jest |
+
+## El matiz de los Server Components async
+
+Los componentes `async` son nuevos en el ecosistema de React y **Vitest y Jest todavía no los soportan** en tests unitarios. La recomendación oficial: test unitario para componentes **síncronos** (Server o Client) y **E2E para los asíncronos**.
+
+En la práctica eso empuja a una arquitectura que de todas formas es buena:
+
+1. **La lógica en funciones puras**, fuera de los componentes: validación, filtrado, cálculos, transiciones de estado. Se testean con Vitest sin React.
+2. **Los Client Components** interactivos, con Testing Library.
+3. **Los Server Components async**, la integración con datos y los flujos completos, con Playwright contra la app real.
+
+<Callout kind="nota" title="Hydra sigue esta pirámide">
+La capa de progreso (`src/lib/progress/`) está separada en esquema, transiciones puras, consultas y store con almacenamiento inyectable. Por eso `npm test` puede probarla entera con Vitest, sin navegador ni React: 8 tests en milisegundos. El catálogo del laboratorio de URL (`store-catalog.ts`) y el simulador (`strategy.ts`) están escritos igual, a propósito.
+</Callout>
+
+## Vitest
+
+```bash
+npm install -D vitest @vitejs/plugin-react jsdom @testing-library/react @testing-library/dom vite-tsconfig-paths
+```
+
+```ts title="vitest.config.mts"
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import tsconfigPaths from "vite-tsconfig-paths";
+
+export default defineConfig({
+  plugins: [tsconfigPaths(), react()],
+  test: { environment: "jsdom" },
+});
+```
+
+```tsx title="__tests__/contador.test.tsx"
+import { expect, test } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { Contador } from "../app/contador";
+
+test("incrementa al pulsar", () => {
+  render(<Contador />);
+  fireEvent.click(screen.getByRole("button", { name: /contador/i }));
+  expect(screen.getByRole("button").textContent).toContain("1");
+});
+```
+
+Para lógica sin DOM (como la de progreso de Hydra), `environment: "node"` es más rápido. Si tus tests necesitan las variables de entorno con las mismas reglas que Next.js, usa `loadEnvConfig` de `@next/env` en un archivo de setup (y recuerda que con `NODE_ENV=test` no se lee `.env.local`).
+
+## Playwright
+
+```bash
+npm init playwright
+```
+
+```ts title="playwright.config.ts"
+import { defineConfig } from "@playwright/test";
+
+export default defineConfig({
+  webServer: {
+    command: "npm run build && npm run start", // probar contra el build de producción
+    url: "http://localhost:3000",
+    reuseExistingServer: !process.env.CI,
+  },
+  use: { baseURL: "http://localhost:3000" },
+});
+```
+
+```ts title="e2e/autenticacion.spec.ts"
+import { expect, test } from "@playwright/test";
+
+test("un usuario ve solo sus notas", async ({ page }) => {
+  await page.goto("/lab/autenticacion");
+  await page.getByLabel("Usuario").fill("ana");
+  await page.getByLabel("Contraseña").fill("hydra2026");
+  await page.getByRole("button", { name: "Entrar" }).click();
+  await expect(page.getByRole("heading", { name: /Hola, Ana/ })).toBeVisible();
+});
+```
+
+<Callout kind="produccion" title="Prueba contra el build, no contra dev">
+`next dev` compila bajo demanda, no prefetchea como producción y trata la caché distinto. Para E2E que verifican caché, streaming o navegaciones instantáneas, lanza `next build && next start`. En CI, cachea la carpeta `.next/cache` entre ejecuciones (guía *CI Build Caching*).
+</Callout>
+
+## Qué no merece la pena testear
+
+- Que Next.js enrute o que `<Link>` navegue: eso lo prueba el framework.
+- Snapshots de páginas enteras: se rompen con cada cambio de diseño y nadie los revisa.
+- Implementaciones internas (estado de un hook) en lugar de comportamiento observable.
+
+<Quiz items={[
+  {
+    question: "¿Cómo recomienda la documentación probar un Server Component async?",
+    options: ["Con Vitest y jsdom", "Con tests E2E (Playwright, Cypress)", "No se puede probar", "Con snapshots"],
+    answer: 1,
+    why: "Vitest y Jest aún no soportan componentes async en tests unitarios."
+  },
+  {
+    question: "¿Qué arquitectura facilita testear con Vitest sin navegador?",
+    options: [
+      "Poner la lógica dentro de los componentes",
+      "Extraer la lógica a funciones puras y abstraer dependencias como el almacenamiento",
+      "Usar solo Client Components",
+      "Usar Route Handlers para todo"
+    ],
+    answer: 1,
+    why: "Funciones puras e interfaces inyectables se prueban en milisegundos."
+  }
+]} />

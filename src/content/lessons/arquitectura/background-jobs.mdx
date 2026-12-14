@@ -1,0 +1,122 @@
+Hay trabajo que no debe hacer esperar al usuario: registrar analítica, enviar un email, procesar una subida, llamar a un modelo de IA o sincronizar con otro servicio. La guía *Background Jobs* ofrece dos herramientas con garantías muy distintas, y la regla para elegir cabe en una línea:
+
+> Si perder ese trabajo sería un bug, usa un workflow.
+
+## Las dos opciones
+
+| | `after()` | Workflow SDK |
+| --- | --- | --- |
+| **Dónde corre** | En la misma petición, después de enviar la respuesta | En una cola, fuera de la petición que lo inició |
+| **Cuánto puede durar** | Hasta el `maxDuration` de la ruta | Minutos, días o meses, dividido en pasos |
+| **Si falla** | Se pierde | El paso fallido se reintenta; los completados no se repiten |
+| **Si el proceso cae o hay un deploy** | Se pierde | Se reanuda desde el último paso completado |
+| **Visibilidad** | Tus propios logs | Cada ejecución, paso y reintento queda registrado |
+| **Para** | Logs, analítica, efectos *best-effort* | Emails, pagos, procesamiento de datos, agentes de IA, procesos de varios pasos |
+
+## `after()`: lo prescindible
+
+```ts title="app/api/posts/route.ts"
+import { after } from "next/server";
+
+export async function POST(request: Request) {
+  const post = await db.post.create({ data: await request.json() });
+  after(async () => {
+    await logEvent("post_creado", { postId: post.id }); // si falla, no pasa nada grave
+  });
+  return Response.json(post, { status: 201 });
+}
+```
+
+Lo vimos en la lección de runtime. Su límite es explícito: corre en el mismo proceso, no se guarda en ningún sitio y no se reintenta. Se pierde si lanza, si se alcanza `maxDuration` o si la instancia cae, escala a cero o la sustituye un nuevo despliegue.
+
+## Workflow SDK: lo que no puede perderse
+
+[Workflow SDK](https://workflow-sdk.dev) es una librería de código abierto para trabajos duraderos. Un trabajo se escribe como una función asíncrona normal, marcada con dos directivas:
+
+- `"use workflow"` marca la función que **coordina** el trabajo.
+- `"use step"` marca cada **unidad de trabajo**. Los pasos tienen acceso completo a Node.js y su resultado se guarda al completarse.
+
+### Configuración
+
+```bash
+npm install workflow
+```
+
+```ts title="next.config.ts"
+import { withWorkflow } from "workflow/next";
+
+const nextConfig: NextConfig = { /* … */ };
+export default withWorkflow(nextConfig);
+```
+
+`withWorkflow` compila las directivas en el build y añade las rutas que ejecutan los workflows bajo `/.well-known/workflow/`. Si tienes Proxy, exclúyelas de su `matcher`. Como el resultado son Route Handlers normales, funciona en cualquier sitio donde corra Next.js.
+
+### Un workflow
+
+```ts title="workflows/onboarding.ts"
+import { sleep } from "workflow";
+
+export async function onboardUser(email: string) {
+  "use workflow";
+
+  const user = await createUser(email);
+  await sendWelcomeEmail(user.email);
+  await sleep("3d"); // pausa sin consumir cómputo
+  await sendFollowUpEmail(user.email);
+}
+
+async function createUser(email: string) {
+  "use step";
+  return db.user.create({ data: { email } });
+}
+
+async function sendWelcomeEmail(email: string) {
+  "use step";
+  await sendEmail({ to: email, subject: "¡Bienvenida!" });
+}
+```
+
+### Lanzarlo
+
+```ts title="app/api/registro/route.ts"
+import { start } from "workflow/api";
+import { onboardUser } from "@/workflows/onboarding";
+
+export async function POST(request: Request) {
+  const { email } = await request.json();
+  await start(onboardUser, [email]); // encola y vuelve de inmediato
+  return Response.json({ ok: true });
+}
+```
+
+## Las reglas de un workflow
+
+1. La función de workflow corre en una VM **determinista** y se **reproduce** para restaurar su estado. Los efectos secundarios (base de datos, red) van siempre en pasos.
+2. Cada paso corre en una sola invocación: divide el trabajo que supere la duración máxima de tu plataforma.
+3. Argumentos y resultados se guardan, así que deben ser **serializables**.
+4. Un paso puede ejecutarse **más de una vez** (por ejemplo, si falla después de escribir en la base de datos pero antes de guardar su resultado). Escríbelo **idempotente**.
+5. Para que un paso no se reintente, lanza un `FatalError`.
+
+<Callout kind="nota" title="Y antes de Workflow SDK">
+Las colas clásicas (BullMQ con Redis, Inngest, Trigger.dev, QStash, SQS) resuelven el mismo problema. La diferencia de Workflow SDK es que el trabajo se escribe como código secuencial con directivas, al estilo de Server Actions, en lugar de definir colas y consumidores por separado.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "Tras un pago debes enviar la factura por email y actualizar el ERP. ¿Qué usas?",
+    options: ["after()", "Un workflow con un paso por cada efecto", "Un useEffect", "Un Route Handler GET"],
+    answer: 1,
+    why: "Perder ese trabajo sería un bug: necesita reintentos y reanudación."
+  },
+  {
+    question: "¿Por qué los pasos de un workflow deben ser idempotentes?",
+    options: [
+      "Por rendimiento",
+      "Porque un paso puede ejecutarse más de una vez si falla después de su efecto pero antes de guardar el resultado",
+      "Porque el SDK lo valida en el build",
+      "No hace falta"
+    ],
+    answer: 1,
+    why: "Ejecutarlo de nuevo no debe duplicar el efecto (dos cobros, dos emails)."
+  }
+]} />

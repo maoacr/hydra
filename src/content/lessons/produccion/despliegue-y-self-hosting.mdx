@@ -1,0 +1,101 @@
+Hydra está desplegado en Vercel, conectado a GitHub: cada push a `main` se publica solo. Es la opción con menos fricción, pero no la única, y entender qué hace la plataforma por ti es lo que permite desplegar en cualquier otro sitio sin sorpresas.
+
+## Las opciones
+
+| Opción | Soporte de funcionalidades |
+| --- | --- |
+| **Servidor Node.js** (`next start`) | Todas |
+| **Contenedor Docker** | Todas |
+| **Static export** (`output: "export"`) | Limitado (sin servidor) |
+| **Adapters** | Depende de la plataforma |
+
+Los **adapters** son la API con la que una plataforma adapta Next.js a su infraestructura. Los *verified adapters* son de código abierto, pasan la suite de compatibilidad completa y viven en la organización de Next.js en GitHub: hoy, **Vercel** y **Bun**. Cloudflare y Netlify trabajan en adapters verificados y, mientras tanto, ofrecen sus propias integraciones (igual que AWS Amplify, Firebase App Hosting, Deno Deploy o Appwrite), sin la misma garantía de compatibilidad.
+
+## Self-hosting: lo que debes resolver tú
+
+### 1. Un proxy inverso delante
+
+La documentación recomienda no exponer `next start` directamente a internet: un proxy (nginx, Caddy) gestiona peticiones malformadas, ataques de conexión lenta, límites de tamaño y rate limiting, y libera a Node.js para renderizar.
+
+### 2. Streaming de extremo a extremo
+
+Si el proxy o el balanceador **almacenan** la respuesta antes de reenviarla, el streaming desaparece y, con él, la ventaja de PPR: el shell y los huecos llegan juntos al final. Con nginx se desactiva el buffering con `X-Accel-Buffering: no`; los balanceadores deben admitir *chunked transfer encoding* o HTTP/2.
+
+### 3. Docker con `output: "standalone"`
+
+```ts title="next.config.ts"
+const nextConfig: NextConfig = { output: "standalone" };
+```
+
+`next build` genera en `.next/standalone` un `server.js` mínimo con solo las dependencias necesarias. Ese servidor **no copia** `public/` ni `.next/static/` (lo ideal es servirlos desde un CDN); si los sirve el propio contenedor, cópialos en la imagen.
+
+### 4. Caché: disco local por defecto
+
+Las páginas cacheadas e ISR usan la caché del servidor, que por defecto está en memoria (50 MB) y en el **disco local** de cada instancia. Eso funciona con **una** instancia de `next start` con disco persistente. En cuanto hay varias instancias o cómputo efímero, cada una tiene su caché y deja de ser coherente.
+
+## Varias instancias: cuatro piezas más
+
+| Problema | Solución |
+| --- | --- |
+| Las Server Actions cifradas por una instancia no se descifran en otra (*Failed to find Server Action*) | La misma `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` (AES en base64) en el build de todas |
+| Cada instancia tiene su propia caché | `'use cache: remote'` con un *cache handler* compartido (Redis, etc.) |
+| `revalidateTag` en una instancia no invalida las demás | Implementar `refreshTags()` en el cache handler |
+| Clientes con assets de un deploy y servidor de otro (*version skew*) | `deploymentId` en la config |
+
+### Version skew
+
+Durante un despliegue gradual, un navegador abierto con la versión anterior puede pedir un chunk que ya no existe o invocar una Server Action con un id que el servidor nuevo no conoce. Con `deploymentId` configurado, los assets llevan `?dpl=<id>`, las navegaciones envían una cabecera `x-deployment-id` y, si no coincide, Next.js hace una **navegación completa** en lugar de una cliente. Se pierde el estado de React de esa pestaña (no el que guardes en la URL o en `localStorage`), pero no se rompe la app.
+
+<Callout kind="produccion" title="Lo que Vercel resuelve por ti">
+En Vercel no configuras nada de esta lección: el adapter conecta la caché, la invalidación de etiquetas entre regiones, la protección frente a version skew, el streaming y la distribución del static shell por su CDN. Por eso conviene saber qué se pierde al migrar a otra plataforma: cada fila de la tabla anterior se convierte en trabajo tuyo.
+</Callout>
+
+## Otras piezas de producción
+
+- **Variables `NEXT_PUBLIC_*`** se incrustan en el build: si promueves un mismo artefacto entre entornos, conservan los valores del build.
+- **`after()`** necesita que la plataforma mantenga viva la ejecución; en self-hosting con `next start` funciona sin más.
+- **Apagado limpio**: con `NEXT_MANUAL_SIG_HANDLE=true` en el script de `start`, puedes registrar tus propios manejadores de `SIGTERM` para cerrar conexiones.
+- **Optimización de imágenes**: en self-hosting la hace el propio servidor (con `sharp`); para mucho tráfico, considera un loader externo.
+
+## Cómo se publicó Hydra
+
+1. Repositorio en GitHub con el código.
+2. Proyecto de Vercel conectado al repo, rama de producción `main`.
+3. Cada push a `main`: Vercel ejecuta `npm run build` (que primero corre los scripts `prebuild` que generan el índice de lecciones y el código resaltado de los labs) y publica.
+4. Dominio propio apuntando al proyecto.
+
+<Quiz items={[
+  {
+    question: "Tienes tres contenedores detrás de un balanceador y aparece 'Failed to find Server Action' de forma intermitente. ¿Qué falta?",
+    options: [
+      "Más memoria",
+      "La misma NEXT_SERVER_ACTIONS_ENCRYPTION_KEY en todas las instancias",
+      "Un loading.tsx",
+      "output: 'export'"
+    ],
+    answer: 1,
+    why: "Cada build genera su propia clave por defecto; con varias instancias deben compartirla."
+  },
+  {
+    question: "Detrás de nginx, el static shell y los huecos dinámicos llegan a la vez al final. ¿Causa?",
+    options: [
+      "PPR desactivado",
+      "El proxy almacena la respuesta (buffering) y anula el streaming",
+      "Falta deploymentId",
+      "La caché está en disco"
+    ],
+    answer: 1,
+    why: "Sin streaming de extremo a extremo, todo se entrega cuando termina el render completo."
+  },
+  {
+    question: "¿Qué hace deploymentId frente al version skew?",
+    options: [
+      "Bloquea el deploy",
+      "Detecta que cliente y servidor son de versiones distintas y fuerza una navegación completa",
+      "Cachea los assets para siempre",
+      "Cifra las Server Actions"
+    ],
+    answer: 1,
+    why: "Una navegación completa recarga los assets de la versión vigente."
+  }
+]} />

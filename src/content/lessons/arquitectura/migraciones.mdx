@@ -1,0 +1,105 @@
+Como freelance o en un equipo nuevo, lo más probable es que tu primer proyecto con Next.js no empiece de cero: será una app con el Pages Router, una versión anterior o una SPA de Vite que hay que traer al App Router. Esta lección es la hoja de ruta.
+
+## De Pages Router a App Router
+
+La buena noticia de la documentación: **los dos routers pueden convivir** en el mismo proyecto. Se migra ruta a ruta, no de golpe.
+
+### Paso a paso
+
+1. **Crear `app/`** junto a `pages/`.
+2. **Layout raíz** (`app/layout.tsx`): sustituye a `_app.tsx` y `_document.tsx`. Debe definir `<html>` y `<body>`.
+3. **`next/head` → Metadata API**: `export const metadata` o `generateMetadata`.
+4. **Migrar páginas**: un `pages/precios.tsx` pasa a `app/precios/page.tsx`. El componente de página es Server Component por defecto; lo interactivo se extrae a Client Components.
+5. **Hooks de enrutamiento**: `next/router` → `next/navigation`.
+6. **Obtención de datos**: los métodos del Pages Router se sustituyen (ver tabla).
+7. **Estilos**: el CSS global, antes en `_app`, pasa al layout raíz.
+
+### Los hooks cambian de forma
+
+| Pages Router (`next/router`) | App Router (`next/navigation`) |
+| --- | --- |
+| `router.pathname` | `usePathname()` |
+| `router.query` | `useSearchParams()` y `useParams()`, separados |
+| `router.asPath`, `router.isReady`, `router.route` | Eliminados |
+| `router.locale` y compañía | Eliminados (i18n con segmentos, lección de internacionalización) |
+| `router.isFallback` | Eliminado (el fallback es el de `<Suspense>`) |
+| `router.push()` devuelve una promesa | Ya no: encola una Transition; el pendiente se obtiene con `useTransition` |
+
+Estos hooks solo funcionan en **Client Components**.
+
+### Los datos cambian de modelo
+
+| Pages Router | App Router (Cache Components) |
+| --- | --- |
+| `getServerSideProps` | Runtime APIs dentro de `<Suspense>` |
+| `getStaticProps` | Código predecible o `'use cache'` |
+| `getStaticProps` + `revalidate` | `'use cache'` + `cacheLife` |
+| `getStaticPaths` | `generateStaticParams` |
+| `pages/api/*` | Route Handlers |
+
+La lección *El modelo anterior* tiene el diccionario completo, incluidas las equivalencias con el App Router sin Cache Components.
+
+### Navegar entre routers
+
+Mientras convivan, pasar de una ruta del Pages Router a una del App Router (o al revés) es una **navegación completa**, y `<Link>` no prefetchea entre routers. Migra primero las rutas que se visitan juntas para que las transiciones más comunes sigan siendo suaves.
+
+## Desde Vite o Create React App
+
+La documentación tiene guías para ambas. La estrategia recomendada es empezar con Next.js como **SPA** (una única ruta catch-all que renderiza tu app existente como Client Component, con `output: "export"` si no necesitas servidor) y, una vez funcionando, ir adoptando rutas, Server Components y obtención de datos en el servidor de forma incremental.
+
+## Actualizar de versión
+
+### Con un agente (recomendado por la documentación)
+
+```bash
+npx next@canary upgrade --agent=latest
+```
+
+La CLI prepara las guías de migración de la versión y el comando del codemod, y le pide a tu agente de código que aplique los cambios y verifique la app.
+
+### A mano
+
+```bash
+npx @next/codemod@canary agents-md      # AGENTS.md apuntando a la doc de tu versión
+npx @next/codemod@canary upgrade latest  # actualiza paquetes y aplica codemods
+```
+
+Después, revisa los cambios incompatibles de la guía de la versión. Los más relevantes al pasar a la 16:
+
+- **Turbopack por defecto** en `dev` y `build` (se puede desactivar).
+- **APIs de petición asíncronas**: `params`, `searchParams`, `cookies()` y `headers()` son promesas (codemod `next-async-request-api`).
+- **`middleware` → `proxy`**.
+- **Caché**: `revalidateTag` pide un segundo argumento (perfil), aparecen `updateTag` y `refresh`, y `cacheLife` y `cacheTag` son estables.
+- **`next/image`**: nuevos valores por defecto (`qualities`, `imageSizes`, `minimumCacheTTL`) y restricciones para imágenes locales con query string y IPs locales.
+- **Rutas paralelas**: `default.js` pasa a ser obligatorio en cada slot.
+- **ESLint**: configuración *flat*.
+
+<Callout kind="produccion" title="Migrar con red de seguridad">
+Antes de migrar, escribe tests E2E de los flujos críticos contra la versión actual. Son la única forma de saber que la app migrada se comporta igual, y siguen sirviendo después. Migra en ramas cortas, ruta a ruta, y despliega cada paso.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "¿Puedes tener pages/ y app/ en el mismo proyecto durante la migración?",
+    options: ["No", "Sí: conviven y se migra ruta a ruta", "Solo en desarrollo", "Solo con output: 'export'"],
+    answer: 1,
+    why: "La documentación propone justo esa migración incremental."
+  },
+  {
+    question: "¿Cuál es el equivalente de router.query en el App Router?",
+    options: [
+      "router.query sigue existiendo",
+      "useSearchParams() para la query y useParams() para los segmentos dinámicos",
+      "usePathname()",
+      "getServerSideProps"
+    ],
+    answer: 1,
+    why: "Los parámetros de búsqueda y los de ruta están separados en dos hooks."
+  },
+  {
+    question: "Navegar de una ruta del Pages Router a una del App Router es…",
+    options: ["Una navegación cliente con prefetch", "Una navegación completa", "Imposible", "Un rewrite"],
+    answer: 1,
+    why: "Son routers distintos; Link no prefetchea entre ellos."
+  }
+]} />

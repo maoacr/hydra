@@ -1,0 +1,101 @@
+Antes de Cache Components, navegar fuera de una página la **desmontaba**: al volver, el formulario a medio escribir, el acordeón abierto o la posición de un carrusel se habían perdido. Las soluciones eran subir el estado a un layout compartido o a un store externo. Con Cache Components, Next.js hace algo distinto: **oculta** la página en lugar de desmontarla.
+
+## Cómo funciona
+
+Next.js envuelve las rutas visitadas con el componente `<Activity>` de React. Cuando navegas a otra ruta, la anterior pasa a modo oculto:
+
+- El **DOM sigue en el documento**, oculto con `display: none`.
+- El **estado de React** (`useState`, `useReducer`, refs) se conserva.
+- El **estado del DOM** (valor de inputs no controlados, scroll de elementos, `<details>` abiertos) también.
+- Los **efectos se limpian** al ocultar y se vuelven a ejecutar al mostrar.
+
+Next.js conserva **hasta 3 rutas**. Más allá, la más antigua se descarta y, si vuelves, se renderiza desde cero.
+
+<Callout kind="nota" title="Esto ya ocurre en Hydra">
+Escribe algo en el formulario del laboratorio de Server Actions, abre una lección y vuelve: el texto sigue ahí. No hay ningún código en Hydra que lo haga; es el comportamiento por defecto con Cache Components.
+</Callout>
+
+## Decidir qué conservar y qué reiniciar
+
+Conservarlo todo no siempre es la mejor experiencia. La guía oficial propone pensar en cómo usa la persona cada pieza de UI:
+
+| Pieza | Conservar cuando… | Reiniciar cuando… |
+| --- | --- | --- |
+| Paneles, acordeones | El usuario configuró su vista a propósito (filtros, secciones abiertas) | Es una interacción pasajera (un dropdown, un popover) |
+| Diálogos | Es un asistente de varios pasos a medio completar | Es un diálogo de edición temporal |
+| Formularios | Búsquedas, borradores, ajustes sin guardar | Flujos de "nueva transacción" o mensajes de éxito viejos |
+| Medios | — | Vídeo o audio: pausar al ocultar |
+
+### Reiniciar al ocultar: cleanup de `useLayoutEffect`
+
+El cleanup de un efecto se ejecuta cuando `<Activity>` oculta el componente. Para que un menú aparezca cerrado al volver:
+
+```tsx title="app/lab/transiciones/activity-demo.tsx"
+"use client";
+
+function TransientMenu() {
+  const [open, setOpen] = useState(false);
+
+  useLayoutEffect(() => {
+    return () => setOpen(false); // se ejecuta al ocultar la página
+  }, []);
+  // …
+}
+```
+
+Para popovers nativos, el cleanup llama a `hidePopover()`; para un `<dialog>` abierto con `showModal()`, a `dialog.close()`. Y para vídeo o audio, a `pause()`: un vídeo oculto que sigue sonando es un bug clásico de este modelo.
+
+### Cerrar antes de navegar: `onNavigate`
+
+`<Link onNavigate={…}>` se ejecuta al hacer clic en un enlace de navegación. Es el sitio para cerrar un menú en el mismo momento del clic, antes incluso de que cambie la ruta.
+
+### Diálogos controlados por la URL
+
+Si un diálogo debe abrirse al visitar una URL concreta, deriva su estado de un `searchParam` (`?editar=1`) en lugar de un `useState`. Volver por un enlace sin el parámetro lo cierra; el botón atrás, que restaura la URL de esa entrada del historial, lo vuelve a abrir.
+
+### Reiniciar todo el estado de una ruta: `bfcacheId`
+
+`useRouter().bfcacheId` es un identificador que **cambia cuando el segmento se crea de nuevo** (con `push` o `replace`) y **se mantiene** en las navegaciones atrás/adelante. Usado como `key` de un componente, reinicia su estado en navegaciones nuevas y lo conserva al volver con el historial.
+
+## Dos trampas del DOM oculto
+
+1. **Ids fijos**: como las páginas ocultas siguen en el DOM, un `id="menu"` repetido en dos rutas puede asociar un botón con el elemento equivocado. Usa `useId()`.
+2. **Selectores globales**: `document.querySelector(".tarjeta")` puede encontrar elementos de una página oculta. Acota las búsquedas con refs.
+
+<LabLink slug="transiciones">El laboratorio tiene un contador, un campo de texto y un menú transitorio: navega a una ficha y vuelve.</LabLink>
+
+<Quiz items={[
+  {
+    question: "Con Cache Components, ¿qué ocurre con una página al navegar a otra ruta?",
+    options: [
+      "Se desmonta y se destruye su estado",
+      "Se oculta con <Activity>: DOM y estado se conservan, y sus efectos se limpian",
+      "Se guarda en localStorage",
+      "Sigue visible debajo de la nueva"
+    ],
+    answer: 1,
+    why: "Next.js oculta las rutas visitadas (hasta 3) en lugar de desmontarlas."
+  },
+  {
+    question: "Un dropdown aparece abierto al volver a una página. ¿Cómo lo corriges?",
+    options: [
+      "Desactivando Cache Components",
+      "Cerrándolo en el cleanup de un useLayoutEffect, o con onNavigate en el enlace",
+      "Usando un id fijo",
+      "Con router.refresh()"
+    ],
+    answer: 1,
+    why: "El cleanup se ejecuta cuando Activity oculta el componente."
+  },
+  {
+    question: "¿Para qué sirve useRouter().bfcacheId como key?",
+    options: [
+      "Para cachear datos",
+      "Para reiniciar el estado en navegaciones nuevas y conservarlo en atrás/adelante",
+      "Para prefetchear",
+      "Para identificar al usuario"
+    ],
+    answer: 1,
+    why: "Cambia cuando el segmento se crea de nuevo y se mantiene en navegaciones del historial."
+  }
+]} />

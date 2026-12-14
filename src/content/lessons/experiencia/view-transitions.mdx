@@ -1,0 +1,148 @@
+En una web, un cambio de ruta reemplaza toda la página de golpe: unos elementos desaparecen, otros aparecen, sin relación visual entre ellos. Si un usuario pulsa una miniatura para ver la foto en grande, son el mismo objeto, pero nada en la pantalla lo dice. El componente `<ViewTransition>` de React conecta esos momentos usando la **View Transitions API** del navegador, de forma declarativa.
+
+En el App Router funciona **sin configuración**: React 19.3 incluye `<ViewTransition>` y `addTransitionType`.
+
+```tsx
+import { ViewTransition } from "react";
+```
+
+<Callout kind="nota" title="Qué dispara una transición">
+Las animaciones de `<ViewTransition>` se activan con **Transitions** (las navegaciones del router lo son), con **`<Suspense>`** y con **`useDeferredValue`**. Un `setState` normal no anima nada. La integración usa funciones recientes de la API (tipos de transición, `view-transition-class`), disponibles en Chromium 125+ y versiones recientes de Safari y Firefox.
+</Callout>
+
+## Patrón 1: elementos compartidos (morph)
+
+El patrón más importante. Si un objeto **persiste** entre dos pantallas, animarlo comunica continuidad. Basta con envolver ambos elementos en `<ViewTransition>` con el **mismo `name`**:
+
+```tsx title="app/lab/transiciones/page.tsx"
+<Link href={`/lab/transiciones/${frame.id}`} transitionTypes={["nav-forward"]}>
+  <ViewTransition name={`frame-${frame.id}`}>
+    <div className="aspect-[4/3]" style={{ background: frame.gradient }} />
+  </ViewTransition>
+</Link>
+```
+
+```tsx title="app/lab/transiciones/[id]/page.tsx"
+<ViewTransition name={`frame-${frame.id}`}>
+  <div className="aspect-[16/9]" style={{ background: frame.gradient }} />
+</ViewTransition>
+```
+
+React encuentra los elementos con el mismo nombre en la página vieja y la nueva y anima tamaño y posición. Volver reproduce el morph al revés.
+
+<Callout kind="cuidado" title="El morph necesita que el destino esté listo">
+El morph se produce cuando el contenido de destino se renderiza **en el mismo commit** que la navegación, lo que ocurre con páginas prefetcheadas y cacheadas. Si el destino suspende primero en un fallback, no se forma el par y el contenido entra con su animación de entrada normal.
+</Callout>
+
+## Patrón 2: revelar un Suspense
+
+Envolviendo el fallback con una animación de salida y el contenido con una de entrada, el esqueleto "cede el sitio" al contenido real:
+
+```tsx
+<Suspense
+  fallback={
+    <ViewTransition exit="slide-down" default="none">
+      <Skeleton />
+    </ViewTransition>
+  }
+>
+  <ViewTransition enter="slide-up" default="none">
+    <Contenido />
+  </ViewTransition>
+</Suspense>
+```
+
+`default="none"` evita que ese `ViewTransition` se anime en transiciones que no le corresponden (como un morph). La guía recomienda **tiempos asimétricos**: salida rápida (unos 150 ms) para que lo viejo no compita por la atención, y entrada más suave y retrasada (unos 210 ms) para que lo nuevo se registre.
+
+## Patrón 3: dirección de la navegación
+
+Avanzar y retroceder se ven idénticos sin una señal. La convención (heredada del cine y de la lectura de izquierda a derecha): **avanzar desliza hacia la izquierda, volver hacia la derecha**. Las rutas se etiquetan con `transitionTypes` en `<Link>`:
+
+```tsx
+<Link href="/lab/transiciones/aurora" transitionTypes={["nav-forward"]}>Aurora</Link>
+<Link href="/lab/transiciones" transitionTypes={["nav-back"]}>← Galería</Link>
+```
+
+Y cada `page.tsx` participante mapea tipos a clases CSS:
+
+```tsx
+<ViewTransition
+  enter={{ "nav-forward": "nav-forward", "nav-back": "nav-back", default: "none" }}
+  exit={{ "nav-forward": "nav-forward", "nav-back": "nav-back", default: "none" }}
+>
+  {/* contenido de la página */}
+</ViewTransition>
+```
+
+```css title="app/globals.css"
+::view-transition-old(.nav-forward) {
+  --slide-offset: -60px;
+  animation: 150ms ease-in both vt-fade reverse, 400ms ease-in-out both vt-slide reverse;
+}
+::view-transition-new(.nav-forward) {
+  --slide-offset: 60px;
+  animation: 210ms ease-out 150ms both vt-fade, 400ms ease-in-out both vt-slide;
+}
+```
+
+El tipo **no es automático**: tú decides qué enlaces son "hacia delante" según la jerarquía de la app. Y el wrapper va en cada `page.tsx`, **no en el layout**: los layouts persisten entre navegaciones, así que sus animaciones de entrada y salida no se dispararían.
+
+### Anclar la cabecera
+
+Durante un deslizamiento, la cabecera no debe moverse: es el punto de referencia que indica que se movió el contenido, no toda la pantalla. Se le da un nombre propio y se suprime su animación:
+
+```tsx
+<header style={{ viewTransitionName: "site-header" }}>…</header>
+```
+
+```css
+::view-transition-group(site-header) { animation: none; z-index: 100; }
+::view-transition-old(site-header) { display: none; }
+::view-transition-new(site-header) { animation: none; }
+```
+
+## Patrón 4: crossfade dentro de la misma ruta
+
+Para contenido que cambia sin cambiar de ruta (pestañas, filtros), un `<ViewTransition>` con `key` distinta por estado y un `useTransition` o `useDeferredValue` produce un fundido entre versiones.
+
+## Accesibilidad
+
+Respeta `prefers-reduced-motion`: desactiva las animaciones de los pseudo-elementos de view transition para quien lo pida. Hydra lo hace con una regla global en `globals.css`.
+
+<LabLink slug="transiciones" />
+
+<Quiz items={[
+  {
+    question: "¿Qué necesitan dos elementos en páginas distintas para que React los anime como un morph?",
+    options: [
+      "La misma clase CSS",
+      "Un <ViewTransition> con el mismo name en ambas páginas",
+      "El mismo id HTML",
+      "Estar en el mismo layout"
+    ],
+    answer: 1,
+    why: "El name crea la identidad que React empareja entre la página vieja y la nueva."
+  },
+  {
+    question: "¿Por qué el wrapper direccional va en page.tsx y no en el layout?",
+    options: [
+      "Por rendimiento",
+      "Porque los layouts persisten entre navegaciones y no disparan animaciones de entrada y salida",
+      "Porque los layouts no admiten Client Components",
+      "Es indiferente"
+    ],
+    answer: 1,
+    why: "Solo lo que entra y sale con la navegación puede animarse al entrar y salir."
+  },
+  {
+    question: "Un setState normal cambia el contenido dentro de un <ViewTransition>. ¿Se anima?",
+    options: [
+      "Sí, siempre",
+      "No: hace falta una Transition, un Suspense o useDeferredValue",
+      "Solo en Safari",
+      "Solo con default='auto'"
+    ],
+    answer: 1,
+    why: "Las animaciones las activan Transitions, Suspense y useDeferredValue."
+  }
+]} />

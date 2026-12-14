@@ -297,3 +297,81 @@ figure[data-rehype-pretty-code-figure] [data-highlighted-chars] {
 figure[data-rehype-pretty-code-figure] [data-line]:empty::before {
   content: " ";
 }
+
+/* ---------------------------------------------------------------------------
+   View Transitions (laboratorio de transiciones)
+   Patrón de la guía oficial: salida rápida, entrada más suave y retardada.
+   El desplazamiento horizontal codifica la dirección: avanzar = izquierda.
+   ------------------------------------------------------------------------- */
+:root {
+  --duration-exit: 150ms;
+  --duration-enter: 210ms;
+  --duration-move: 400ms;
+}
+
+@keyframes vt-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes vt-slide {
+  from {
+    translate: var(--slide-offset) 0;
+  }
+}
+
+::view-transition-old(.nav-forward) {
+  --slide-offset: -60px;
+  animation:
+    var(--duration-exit) ease-in both vt-fade reverse,
+    var(--duration-move) ease-in-out both vt-slide reverse;
+}
+::view-transition-new(.nav-forward) {
+  --slide-offset: 60px;
+  animation:
+    var(--duration-enter) ease-out var(--duration-exit) both vt-fade,
+    var(--duration-move) ease-in-out both vt-slide;
+}
+::view-transition-old(.nav-back) {
+  --slide-offset: 60px;
+  animation:
+    var(--duration-exit) ease-in both vt-fade reverse,
+    var(--duration-move) ease-in-out both vt-slide reverse;
+}
+::view-transition-new(.nav-back) {
+  --slide-offset: -60px;
+  animation:
+    var(--duration-enter) ease-out var(--duration-exit) both vt-fade,
+    var(--duration-move) ease-in-out both vt-slide;
+}
+
+/* La cabecera es el ancla espacial: no se anima durante las transiciones. */
+::view-transition-group(site-header) {
+  animation: none;
+  z-index: 100;
+}
+::view-transition-old(site-header) {
+  display: none;
+}
+::view-transition-new(site-header) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* Listas de tareas (remark-gfm) en la checklist de producción */
+.lesson .contains-task-list {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.lesson .task-list-item input[type="checkbox"] {
+  accent-color: var(--origin-client);
+  margin-right: 0.6em;
+  translate: 0 1px;
+}

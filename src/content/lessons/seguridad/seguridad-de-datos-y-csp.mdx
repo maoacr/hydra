@@ -1,0 +1,125 @@
+Con Server Components, el código del servidor y del cliente conviven en el mismo árbol. Eso es cómodo y es también la vía más fácil de filtrar datos: basta con pasar un objeto de más como prop. Esta lección cubre las defensas que ofrece Next.js en tres frentes: qué datos salen del servidor, quién puede invocar tu código y qué puede ejecutar el navegador.
+
+## Frente 1: que los datos no salgan de donde deben
+
+### DTOs y `server-only`
+
+Lo vimos en la DAL: devuelve objetos mínimos, nunca el registro completo del ORM, y marca los módulos de datos con `import "server-only"` para que importarlos desde un Client Component rompa el build.
+
+### Taint APIs: una red de seguridad
+
+React ofrece dos APIs experimentales para **marcar** datos que nunca deben llegar al cliente. Si alguien los pasa a un Client Component, React lanza un error en lugar de serializarlos. Se activan con `experimental.taint`:
+
+```ts title="next.config.ts"
+const nextConfig: NextConfig = {
+  experimental: { taint: true },
+};
+```
+
+```ts title="lib/dal.ts"
+import "server-only";
+import { experimental_taintObjectReference, experimental_taintUniqueValue } from "react";
+
+export async function getUsuario(id: string) {
+  const usuario = await db.usuario.findUnique({ where: { id } });
+
+  experimental_taintObjectReference("No pases el usuario completo al cliente", usuario);
+  experimental_taintUniqueValue("No pases el token al cliente", usuario, usuario.apiToken);
+
+  return usuario;
+}
+```
+
+- `taintObjectReference` protege **esa referencia** de objeto: una copia (`{ ...usuario }`) no queda marcada.
+- `taintUniqueValue` protege un **valor** concreto (un token, una clave) mientras viva el objeto al que se asocia.
+
+<Callout kind="nota">
+Taint es una red, no una estrategia: no sustituye a los DTOs ni a la DAL. Sirve para que un error de revisión de código se convierta en un fallo visible en lugar de una filtración silenciosa.
+</Callout>
+
+## Frente 2: quién puede ejecutar tu código
+
+Las protecciones integradas de las Server Actions, según la guía *Data Security*:
+
+| Protección | Qué hace |
+| --- | --- |
+| **Ids de acción cifrados** | Cada acción se expone con un id no adivinable que rota entre builds |
+| **Eliminación de código muerto** | Las acciones no usadas no se exponen |
+| **Closures cifradas** | Las variables capturadas por acciones inline viajan cifradas; con varias instancias, todas necesitan la misma `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` |
+| **Comparación de origen** | Solo se aceptan POST cuyo `Origin` coincide con el `Host`; detrás de proxies se amplía con `experimental.serverActions.allowedOrigins` |
+
+Lo que **no** hacen por ti: autenticar, autorizar, validar la entrada, limitar la tasa de peticiones ni controlar qué devuelves. Eso sigue siendo tu código.
+
+<Callout kind="cuidado" title="Efectos secundarios durante el render">
+Nunca mutes datos durante el render de un Server Component (por ejemplo, cerrar sesión borrando cookies al renderizar una página). Los renders pueden repetirse, prerenderizarse o prefetchearse sin que el usuario haya pedido nada. Las mutaciones van en Server Actions o Route Handlers.
+</Callout>
+
+## Frente 3: qué puede ejecutar el navegador (CSP)
+
+Una **Content Security Policy** limita qué scripts, estilos e imágenes puede cargar la página, la defensa principal frente a XSS. Hay dos formas de aplicarla en Next.js y la elección tiene consecuencias de arquitectura.
+
+### Con nonces: estricta, pero dinámica
+
+Proxy genera un **nonce** aleatorio por petición, lo añade a la cabecera `Content-Security-Policy` y Next.js lo aplica automáticamente a sus scripts durante el render del servidor:
+
+```ts title="proxy.ts"
+export function proxy(request: NextRequest) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const csp = `default-src 'self'; script-src 'self' 'nonce-${nonce}' 'strict-dynamic'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';`;
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set("Content-Security-Policy", csp);
+  return response;
+}
+```
+
+El precio, según la documentación: **todas las páginas deben renderizarse dinámicamente**, porque una página estática se generó en el build, cuando no había petición ni nonce. Eso desactiva la optimización estática e ISR, impide cachear en CDN sin configuración extra y hace **incompatible el Partial Prerendering**, porque los scripts del static shell no pueden conocer el nonce.
+
+### Sin nonces: compatible con lo estático
+
+Si no necesitas prohibir `'unsafe-inline'`, la cabecera puede ir en `next.config.ts` (función `headers()`) y todo sigue siendo estático. Y existe una tercera vía, experimental: **Subresource Integrity (SRI)**, que usa hashes de los scripts calculados en el build (`experimental.sri`) para tener una CSP estricta **manteniendo** la generación estática.
+
+| Enfoque | CSP estricta | Static shell / PPR | Coste |
+| --- | --- | --- | --- |
+| Cabecera en `next.config.ts` | No (permite inline) | Sí | Ninguno |
+| Nonces vía Proxy | Sí | No | Todo dinámico |
+| SRI (experimental) | Sí | Sí | Funcionalidad experimental |
+
+<Callout kind="produccion" title="Elige según el requisito, no por defecto">
+Una CSP con nonces es la respuesta correcta para banca, salud o requisitos de cumplimiento. Para la mayoría de sitios de contenido, la cabecera estática más una revisión de dependencias da una relación coste/beneficio mejor, y no renuncia al modelo de PPR.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "¿Por qué una CSP con nonces es incompatible con Partial Prerendering?",
+    options: [
+      "Porque Proxy no corre con PPR",
+      "Porque el static shell se generó en el build, sin petición ni nonce, y sus scripts no pueden llevarlo",
+      "Porque los nonces solo funcionan en el Pages Router",
+      "No lo es"
+    ],
+    answer: 1,
+    why: "El nonce se crea por petición; lo prerenderizado no puede conocerlo."
+  },
+  {
+    question: "¿Qué protege experimental_taintObjectReference?",
+    options: [
+      "Cualquier copia del objeto",
+      "Esa referencia de objeto concreta frente a ser pasada a un Client Component",
+      "El objeto en la base de datos",
+      "Las cookies"
+    ],
+    answer: 1,
+    why: "Una copia es una referencia distinta y no queda marcada."
+  },
+  {
+    question: "Tu app corre detrás de un proxy que cambia el host y las Server Actions fallan por origen. ¿Qué ajustas?",
+    options: ["experimental.serverActions.allowedOrigins", "images.remotePatterns", "basePath", "taint"],
+    answer: 0,
+    why: "Las Server Actions comparan Origin con Host; allowedOrigins amplía la lista de orígenes válidos."
+  }
+]} />

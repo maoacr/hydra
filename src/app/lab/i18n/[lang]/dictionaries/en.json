@@ -1,0 +1,9 @@
+{
+  "title": "Hello from the English version",
+  "description": "This page was prerendered at build time for each locale in generateStaticParams. The copy comes from a JSON dictionary loaded on the server.",
+  "price": "Price",
+  "date": "Published on",
+  "cart": "Add to cart",
+  "switch": "Switch language",
+  "negotiated": "You landed here because Proxy read your Accept-Language header."
+}

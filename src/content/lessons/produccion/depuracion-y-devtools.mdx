@@ -1,0 +1,84 @@
+Next.js 16 trae herramientas de diagnóstico integradas que la mayoría de equipos no conoce. Esta lección las recorre de la más visible a la más avanzada.
+
+## Next.js DevTools
+
+En `next dev` aparece un botón circular con la **N** en la esquina inferior izquierda. Su menú incluye:
+
+| Entrada | Para qué |
+| --- | --- |
+| **Diagnostics** | Contador de *Issues* (rojo, errores) e *Insights* (ámbar, avisos de rendimiento como *blocking-route*) |
+| **Bundler** | Qué bundler está corriendo (Turbopack por defecto) |
+| **Cache Components** | Confirma que el modelo está activado |
+| **Navigation Inspector** | **Pausa** cargas y navegaciones para inspeccionar los estados de carga (fallbacks de `<Suspense>`) |
+| **Route Info** | Layouts y página de la ruta actual; abre los archivos en tu editor y previsualiza los boundaries de `loading`, `error` y `not-found` |
+| **Request Insights** | Línea de tiempo de cada petición (si está activado) |
+| **Preferences** | Apariencia, posición e indicador |
+
+<Callout kind="nota" title="Los insights son la mitad del curso">
+Los avisos que viste en las lecciones de SSR y PPR (*blocking-route*, *blocking-prerender-crypto*, *blocking-prerender-client-hook*…) aparecen aquí. Cada uno enlaza a una página de la documentación con las salidas posibles. Leerlos bien es la forma más rápida de aprender Cache Components.
+</Callout>
+
+## Request Insights: ¿por qué esta petición tarda?
+
+Se activa con un flag experimental y reiniciando el servidor:
+
+```ts title="next.config.ts"
+const nextConfig: NextConfig = {
+  experimental: { requestInsights: true },
+};
+```
+
+El panel lista las peticiones completadas (hasta 500 en memoria) con ruta, duración, tipo y estado. Al seleccionar una, muestra su **traza**: compilación, carga de módulos, fetches y render, como spans que se solapan y anidan. Es la herramienta para encontrar la cascada de datos o el módulo pesado que hace lenta una ruta en desarrollo. El mismo dato está disponible en la CLI `next experimental-request-insights`.
+
+## Depurar el servidor con un debugger
+
+El código de Server Components, Server Actions y Route Handlers se ejecuta en Node.js, así que se depura como cualquier proceso de Node:
+
+```bash
+npm run dev -- --inspect
+```
+
+Después, en Chrome abre `chrome://inspect` y conecta con el proceso, o usa la configuración de VS Code de la guía *Debugging* (perfiles "server-side", "client-side" y "full stack" en `.vscode/launch.json`). Los source maps funcionan en ambos lados.
+
+<Callout kind="cuidado" title="console.log en Server Components">
+Un `console.log` en un Server Component aparece en la **terminal**, no en la consola del navegador (en desarrollo, Next.js también lo reenvía al navegador con una marca de servidor). Si "no sale nada", busca en la otra consola.
+</Callout>
+
+## Agentes de código: MCP y documentación por versión
+
+Next.js 16 está pensado para trabajar con agentes:
+
+- El servidor de desarrollo expone un **endpoint MCP** en `/_next/mcp` con la visión de la app en marcha: errores, rutas, logs y problemas de compilación. El paquete `next-devtools-mcp` lo conecta a tu cliente (`npx add-mcp next-devtools-mcp@latest` o en `.mcp.json`).
+- La **documentación de tu versión exacta** viene dentro del paquete, en `node_modules/next/dist/docs/`. El codemod `npx @next/codemod@canary agents-md` añade un `AGENTS.md` que indica a los agentes que la lean antes de escribir código.
+
+Hydra tiene ese `AGENTS.md`: es la razón por la que su contenido está verificado contra la documentación de la 16.5 y no contra lo que un modelo "recuerda" de versiones anteriores.
+
+## Problemas típicos y dónde mirar
+
+| Síntoma | Primera sospecha | Herramienta |
+| --- | --- | --- |
+| Una ruta tarda en dev | Cascada de datos o import pesado | Request Insights |
+| Navegación no instantánea | Falta un `<Suspense>` en la transición | Navigation Inspector |
+| Error de hidratación | Fecha, aleatorio o `window` en el render | Overlay de errores (diff servidor/cliente) |
+| Funciona en dev, falla en build | Orden de CSS, caché o variable `NEXT_PUBLIC` | `next build && next start` local |
+| "Failed to find Server Action" | Versión vieja del cliente tras un deploy | Lección de despliegue (*version skew*) |
+
+<Quiz items={[
+  {
+    question: "¿Qué herramienta pausa una navegación para inspeccionar sus fallbacks de Suspense?",
+    options: ["Request Insights", "Navigation Inspector", "Route Info", "--inspect"],
+    answer: 1,
+    why: "Navigation Inspector detiene cargas y navegaciones para ver los estados de carga."
+  },
+  {
+    question: "Un console.log dentro de un Server Component no aparece en la consola del navegador. ¿Por qué?",
+    options: [
+      "Porque los Server Components no pueden usar console",
+      "Porque se ejecuta en el servidor: sale en la terminal",
+      "Porque está minificado",
+      "Por un bug"
+    ],
+    answer: 1,
+    why: "El código del Server Component corre en Node.js."
+  }
+]} />

@@ -1,0 +1,143 @@
+La documentación divide la autenticación en tres problemas distintos que conviene no mezclar:
+
+1. **Autenticación**: comprobar que el usuario es quien dice ser (credenciales, OAuth, passkeys).
+2. **Gestión de sesión**: recordar ese hecho entre peticiones.
+3. **Autorización**: decidir qué rutas, datos y acciones le corresponden.
+
+Next.js no trae un sistema de auth propio: te da las piezas (Server Actions, `cookies()`, Proxy, Server Components) y recomienda usar una librería para lo delicado (Auth.js, Better Auth, Clerk, Supabase Auth, WorkOS…). Entender las piezas es lo que te permite elegir bien la librería y no abrir agujeros al integrarla.
+
+## 1. Login con una Server Action
+
+Las Server Actions se ejecutan siempre en el servidor, lo que las hace el lugar natural para manejar credenciales:
+
+```ts title="app/lab/autenticacion/actions.ts"
+"use server";
+
+export async function login(_prev: FormState, formData: FormData): Promise<FormState> {
+  const username = String(formData.get("username") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+
+  const user = verifyCredentials(username, password);
+  if (!user) {
+    return { error: "Usuario o contraseña incorrectos.", username }; // mismo mensaje siempre
+  }
+
+  await createSession(user.id);
+  redirect("/lab/autenticacion");
+}
+```
+
+- **Mismo mensaje** para usuario inexistente y contraseña errónea: no reveles qué usuarios existen.
+- **Contraseñas con hash** lento y con sal (bcrypt, scrypt, argon2), nunca en claro.
+- **Comparaciones en tiempo constante** (`timingSafeEqual`) para firmas y hashes.
+
+## 2. Sesiones: stateless o en base de datos
+
+| Tipo | Dónde vive el estado | Ventaja | Coste |
+| --- | --- | --- | --- |
+| **Stateless** | Cookie cifrada o firmada con el payload | Simple, sin consultas | Revocar una sesión antes de que caduque es difícil |
+| **En base de datos** | Tabla de sesiones; la cookie solo lleva un id | Revocación inmediata, auditoría | Una consulta por petición (cacheable) |
+
+La cookie de sesión se crea **siempre en el servidor** y con estas opciones, según la guía:
+
+```ts title="src/lib/lab/auth/session.ts"
+(await cookies()).set("lab-sesion", token, {
+  httpOnly: true,                                  // JS del navegador no puede leerla
+  secure: process.env.NODE_ENV === "production",   // solo HTTPS
+  sameSite: "lax",                                 // mitiga CSRF
+  path: "/",
+  maxAge: 60 * 60 * 2,                             // caduca
+});
+```
+
+El payload debe contener **lo mínimo** (id de usuario, quizá el rol), nunca datos personales: aunque esté firmado, una cookie firmada se puede leer; solo una cifrada oculta su contenido. El secreto se genera con `openssl rand -base64 32` y vive en una variable de entorno.
+
+## 3. Autorización: optimista y segura
+
+La guía distingue dos tipos de comprobación:
+
+- **Optimista**: mira solo la cookie. Rápida; sirve para mostrar u ocultar UI o redirigir pronto (por ejemplo, en Proxy).
+- **Segura**: verifica contra la fuente de verdad (la base de datos, la sesión vigente). Es la que protege datos y acciones.
+
+### La Data Access Layer (DAL)
+
+El patrón recomendado concentra **toda** la lectura de datos y su autorización en un módulo `server-only`:
+
+```ts title="src/lib/lab/auth/dal.ts"
+export async function getMyNotes() {
+  const user = await getCurrentUser();   // verifica la sesión
+  if (!user) return null;
+  return getNotesByUserId(user.id);      // función NO exportada
+}
+```
+
+- Las funciones exportadas **se autorizan a sí mismas**; ningún componente recibe "el id del usuario" para pedir datos.
+- Devuelven **DTOs**: solo los campos que la UI necesita. En el laboratorio, el usuario tiene un hash de contraseña y unas notas internas que nunca salen de la DAL.
+- `React.cache` deduplica la verificación dentro de un render. Ojo: las Server Actions y los Route Handlers **no** son un render, así que allí no deduplica nada.
+
+### Proxy: solo la capa optimista
+
+Proxy puede redirigir a `/login` a quien no tiene cookie, y es útil para proteger rutas estáticas compartidas (contenido de pago). Pero se ejecuta en **cada** ruta, incluidos los prefetch, así que solo debe leer la cookie, nunca consultar la base de datos. Y **no** sustituye a la verificación en la DAL: la documentación insiste en que la mayoría de comprobaciones deben estar lo más cerca posible de los datos.
+
+<Callout kind="cuidado" title="Los tres sitios donde se olvida autorizar">
+1. **Server Actions**: son endpoints POST públicos. Que el formulario solo se muestre a usuarios con sesión no impide llamarlas.
+2. **Route Handlers**: igual, cualquiera puede hacer `fetch` a tu `/api/...`.
+3. **Layouts**: un layout no se vuelve a renderizar al navegar entre sus hijos. Una comprobación de sesión en el layout **no** se repite en cada navegación: compruébala en la página o, mejor, en la DAL.
+</Callout>
+
+## Cerrar sesión
+
+```ts
+export async function logout() {
+  await deleteSession();       // borra la cookie (y la fila, si es de base de datos)
+  redirect("/lab/autenticacion");
+}
+```
+
+Modificar cookies en una Server Action hace que Next.js vuelva a renderizar la ruta en la misma respuesta, así que la UI pasa al estado sin sesión sin código adicional.
+
+<LabLink slug="autenticacion" />
+
+<Challenge title="Añade una acción solo para administradores">
+
+1. En `src/app/lab/autenticacion/actions.ts`, crea `clearAllNotes()` que borre las notas del usuario actual **solo si su rol es admin**. La comprobación del rol va dentro de la acción, leyendo la sesión de nuevo.
+2. Muestra el botón solo a admins en `page.tsx`. Luego, entra como luis e invoca la acción desde la consola de DevTools reutilizando el formulario: debe rechazarse.
+3. Cambia la duración de la sesión a 1 minuto y comprueba que la DAL la invalida al caducar.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Un formulario de borrar cuenta solo se renderiza para usuarios con sesión. ¿Es suficiente?",
+    options: [
+      "Sí",
+      "No: la Server Action debe verificar la sesión y los permisos por sí misma",
+      "Sí, si el id de la acción está cifrado",
+      "Solo si Proxy protege la ruta"
+    ],
+    answer: 1,
+    why: "Las Server Actions son endpoints POST alcanzables sin pasar por tu UI."
+  },
+  {
+    question: "¿Qué debe hacer Proxy en un esquema de autenticación?",
+    options: [
+      "Verificar la sesión contra la base de datos en cada petición",
+      "Comprobaciones optimistas con la cookie y redirecciones tempranas",
+      "Toda la autorización de la app",
+      "Crear las sesiones"
+    ],
+    answer: 1,
+    why: "Proxy corre en cada ruta y prefetch; consultas pesadas ahí penalizan toda la app, y no protege acciones ni datos."
+  },
+  {
+    question: "¿Por qué una función de la DAL no debería recibir el userId como argumento desde los componentes?",
+    options: [
+      "Por rendimiento",
+      "Porque permitiría pedir datos de otro usuario pasando otro id",
+      "Porque no se puede cachear",
+      "Porque TypeScript lo impide"
+    ],
+    answer: 1,
+    why: "La función exportada resuelve el usuario a partir de la sesión; la que recibe el id queda privada al módulo."
+  }
+]} />

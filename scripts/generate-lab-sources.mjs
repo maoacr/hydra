@@ -37,6 +37,22 @@ const LAB_FILES = {
   ],
   hidratacion: ["src/app/lab/hidratacion/page.tsx", "src/app/lab/hidratacion/relojes.tsx"],
   proxy: ["src/proxy.ts", "src/app/lab/proxy/page.tsx", "src/app/lab/proxy/actions.ts"],
+  autenticacion: [
+    "src/app/lab/autenticacion/page.tsx",
+    "src/lib/lab/auth/dal.ts",
+    "src/lib/lab/auth/session.ts",
+    "src/app/lab/autenticacion/actions.ts",
+    "src/app/lab/autenticacion/forms.tsx",
+    "src/lib/lab/auth/users.ts",
+  ],
+  url: ["src/app/lab/url/page.tsx", "src/app/lab/url/search-box.tsx", "src/lib/lab/store-catalog.ts"],
+  transiciones: [
+    "src/app/lab/transiciones/page.tsx",
+    "src/app/lab/transiciones/[id]/page.tsx",
+    "src/app/lab/transiciones/activity-demo.tsx",
+  ],
+  draft: ["src/app/lab/draft/page.tsx", "src/app/api/lab/draft/route.ts", "src/app/lab/draft/actions.ts"],
+  i18n: ["src/proxy.ts", "src/app/lab/i18n/[lang]/page.tsx", "src/app/lab/i18n/[lang]/dictionaries.ts"],
   simulador: ["src/lib/lab/strategy.ts", "src/app/lab/simulador/strategy-simulator.tsx"],
 };
 

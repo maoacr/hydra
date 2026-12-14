@@ -1,0 +1,110 @@
+Next.js admite casi cualquier forma de escribir CSS, pero no todas encajan igual con Server Components y streaming. Esta lección no enseña CSS: enseña **cómo llega el CSS al navegador** en el App Router y qué enfoque elegir según el proyecto.
+
+## Las cuatro opciones nativas
+
+| Enfoque | Cómo se usa | Ámbito | Cuándo |
+| --- | --- | --- | --- |
+| **Tailwind CSS** | `@import "tailwindcss"` en el CSS global | Utilidades globales | Opción por defecto de `create-next-app`; la más usada |
+| **CSS Modules** | `import styles from "./x.module.css"` | Local al componente (clases con hash) | Componentes con estilos propios sin colisiones |
+| **CSS global** | `import "./globals.css"` en el layout raíz | Toda la app | Reset, variables, tipografía base |
+| **Sass** | `npm i -D sass` y archivos `.scss` / `.module.scss` | Global o modular | Equipos con base Sass existente |
+
+Todos funcionan en **Server Components**, porque el CSS se resuelve en el build: el componente no necesita ejecutarse en el cliente para tener estilos.
+
+```tsx title="app/components/boton.tsx"
+import styles from "./boton.module.css";
+
+export function Boton({ children }: { children: React.ReactNode }) {
+  return <button className={styles.primario}>{children}</button>; // Server Component
+}
+```
+
+## Orden y fusión: la fuente de bugs más común
+
+En producción, Next.js **agrupa (chunking) las hojas de estilo** y su orden final depende del **orden en que se importan** en el código. Si `boton.module.css` se importa antes que `page.module.css`, sus reglas van primero; con la misma especificidad, gana la que se cargue después.
+
+La documentación recomienda:
+
+- Importar los estilos globales y Tailwind **una sola vez**, en la raíz (layout raíz).
+- Mantener los imports de CSS concentrados y predecibles; no importar el mismo CSS global desde varios componentes.
+- Preferir CSS Modules o utilidades frente a selectores globales que dependan del orden.
+- Desactivar el ordenado automático de imports en ESLint o Prettier si reordena imports de CSS.
+
+<Callout kind="cuidado" title="Funciona en dev y se rompe en producción">
+En desarrollo, el CSS se carga sin fusionar y el orden puede parecer correcto. En producción, la fusión cambia el orden y una regla "pierde" sin razón aparente. Si un estilo solo falla tras `next build`, sospecha primero del orden de imports.
+</Callout>
+
+## CSS-in-JS y Server Components
+
+Las librerías CSS-in-JS que generan estilos **en tiempo de ejecución** necesitan React en el cliente para inyectarlos. Eso choca con dos piezas del App Router:
+
+1. Los **Server Components** no ejecutan JavaScript en el navegador, así que no pueden generar estilos en runtime.
+2. El **streaming** envía HTML por partes; la librería debe insertar el CSS de cada parte antes de que se pinte.
+
+Por eso, según la documentación, estas librerías solo funcionan en **Client Components** y necesitan un *style registry*: un Client Component que recoge las reglas generadas durante el render y las inyecta con `useServerInsertedHTML`.
+
+```tsx title="app/registry.tsx"
+"use client";
+
+import { useState } from "react";
+import { useServerInsertedHTML } from "next/navigation";
+import { ServerStyleSheet, StyleSheetManager } from "styled-components";
+
+export default function StyledComponentsRegistry({ children }: { children: React.ReactNode }) {
+  const [sheet] = useState(() => new ServerStyleSheet());
+
+  useServerInsertedHTML(() => {
+    const styles = sheet.getStyleElement();
+    sheet.instance.clearTag();
+    return <>{styles}</>;
+  });
+
+  if (typeof window !== "undefined") return <>{children}</>;
+  return <StyleSheetManager sheet={sheet.instance}>{children}</StyleSheetManager>;
+}
+```
+
+Las librerías con soporte documentado en Client Components incluyen `styled-components`, `styled-jsx`, MUI, Chakra UI, Ant Design, Panda CSS, StyleX, vanilla-extract y Tamagui; `emotion` aparece como "trabajando en soporte".
+
+<Callout kind="produccion" title="La tendencia: CSS sin runtime">
+Panda CSS, vanilla-extract y StyleX extraen el CSS **en el build**: escribes estilos en TypeScript pero no hay coste en el cliente ni dependencia de Client Components. Si empiezas un proyecto nuevo con el App Router y quieres CSS-in-JS, es la familia que menos fricción tiene.
+</Callout>
+
+## Hojas externas y paquetes
+
+Puedes importar CSS de `node_modules` desde cualquier archivo (por ejemplo, `import "react-day-picker/style.css"`). Next.js lo incluye en el bundle con el resto. Para hojas de un CDN, usa un `<link>` en el layout raíz.
+
+## Cómo lo hace Hydra
+
+Hydra usa Tailwind v4 con tokens en CSS (`@theme inline`) y variables propias para los cuatro colores de origen. Todo el CSS global se importa una vez en `app/layout.tsx`, junto con las fuentes de Fontsource. Las pocas reglas que Tailwind no expresa bien (prosa de lecciones, bloques de código) viven en `globals.css` con selectores acotados a `.lesson`.
+
+<Quiz items={[
+  {
+    question: "Un estilo funciona en next dev pero en producción pierde contra otra regla de igual especificidad. ¿Causa más probable?",
+    options: [
+      "Un bug de Turbopack",
+      "El orden de imports del CSS cambia al fusionar hojas en el build",
+      "Los Server Components no cargan CSS",
+      "Falta 'use client'"
+    ],
+    answer: 1,
+    why: "En producción las hojas se agrupan y su orden depende del orden de importación."
+  },
+  {
+    question: "¿Por qué styled-components necesita un style registry en el App Router?",
+    options: [
+      "Porque genera estilos en runtime y el streaming exige insertarlos en el HTML a medida que se renderiza",
+      "Porque no soporta TypeScript",
+      "Porque los CSS Modules están desactivados",
+      "No lo necesita"
+    ],
+    answer: 0,
+    why: "El registry recoge las reglas generadas durante el render y las inyecta con useServerInsertedHTML."
+  },
+  {
+    question: "¿Puede un Server Component usar CSS Modules?",
+    options: ["No", "Sí: el CSS se resuelve en el build", "Solo con 'use client'", "Solo en el layout raíz"],
+    answer: 1,
+    why: "Los estilos estáticos no necesitan ejecutar el componente en el cliente."
+  }
+]} />

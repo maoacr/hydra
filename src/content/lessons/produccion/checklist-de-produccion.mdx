@@ -1,0 +1,89 @@
+Esta lección resume en una lista revisable lo que la guía *Production Checklist* y el resto del curso recomiendan comprobar antes de lanzar. Cada punto enlaza mentalmente con una lección: si alguno no te resulta obvio, vuelve a ella.
+
+## Lo que Next.js ya hace por ti
+
+Server Components por defecto, división de código por segmento de ruta, prefetch de enlaces, prerender, caché de assets inmutables y optimización de imágenes y fuentes (si usas sus componentes). La checklist trata de **no romper** nada de eso.
+
+## Durante el desarrollo
+
+### Rutas y renderizado
+
+- [ ] Layouts para la UI compartida (conservan estado y no se vuelven a renderizar).
+- [ ] `<Link>` para navegar dentro de la app (prefetch y navegación cliente).
+- [ ] `error.tsx` por segmento crítico, `global-error.tsx` y una página 404 propia.
+- [ ] Fronteras `"use client"` lo más abajo posible; contenido pesado como `children`.
+- [ ] Runtime APIs (`cookies`, `headers`, `searchParams`) dentro de `<Suspense>` y lo más abajo posible en el árbol.
+- [ ] Revisar los *Insights* de DevTools hasta dejarlos a cero.
+
+### Datos y caché
+
+- [ ] Datos obtenidos en Server Components, no con `useEffect` salvo que sean del navegador.
+- [ ] Peticiones independientes en paralelo; un `<Suspense>` por fuente lenta.
+- [ ] `'use cache'` con `cacheLife` explícito en cada ámbito; etiquetas por colección y por entidad.
+- [ ] Ninguna llamada a tus propios Route Handlers desde Server Components.
+- [ ] Assets estáticos en `public/`.
+
+### UI y accesibilidad
+
+- [ ] Formularios con Server Actions, validación en el servidor y errores por campo.
+- [ ] `next/image` con `sizes` y `preload` solo en la imagen del LCP; `next/font` (o fuentes auto-alojadas) sin layout shift.
+- [ ] Scripts de terceros con `next/script` o `@next/third-parties`.
+- [ ] `eslint-plugin-jsx-a11y` (incluido en la configuración de ESLint de Next.js) sin avisos; foco visible y `prefers-reduced-motion` respetado.
+
+### Seguridad
+
+- [ ] Autenticación y autorización **dentro** de cada Server Action y Route Handler, no solo en Proxy o en el layout.
+- [ ] Una Data Access Layer `server-only` que devuelve DTOs; considerar `experimental.taint`.
+- [ ] `.env*.local` en `.gitignore`; solo lo público con `NEXT_PUBLIC_`.
+- [ ] Content Security Policy decidida conscientemente (estática, nonces o SRI) y cabeceras de seguridad.
+- [ ] Cookies de sesión `httpOnly`, `secure`, `sameSite`.
+
+### Metadata y SEO
+
+- [ ] `metadata` / `generateMetadata` con título y descripción por página; `metadataBase`.
+- [ ] Imágenes Open Graph (`opengraph-image`), `sitemap.ts` y `robots.ts`.
+- [ ] JSON-LD escapado donde aporte resultados enriquecidos.
+
+### Tipos
+
+- [ ] TypeScript estricto con el plugin de Next.js; `typedRoutes` para enlaces; `PageProps` y `LayoutProps` generados.
+
+## Antes de ir a producción
+
+- [ ] `next build` sin errores ni avisos, y revisar en la salida qué rutas son `○`, `◐` o `ƒ`: ¿coincide con lo que esperabas?
+- [ ] Probar en local con `next build && next start`, no solo con `next dev`.
+- [ ] Lighthouse en una ventana de incógnito, en móvil.
+- [ ] `useReportWebVitals` o el servicio de la plataforma para medir con usuarios reales.
+- [ ] Analizar el bundle (`npx next analyze` con Turbopack) y eliminar dependencias grandes del cliente.
+- [ ] Tests unitarios de la lógica y E2E de los flujos críticos en CI.
+
+## Después del lanzamiento
+
+- [ ] `onRequestError` en `instrumentation.ts` conectado a tu sistema de errores.
+- [ ] Trazas de OpenTelemetry para las rutas lentas.
+- [ ] Plan para el *version skew* si hay despliegues graduales o varias instancias.
+- [ ] Alertas sobre la tasa de errores de Server Actions y el p95 de TTFB.
+
+<Callout kind="produccion" title="Úsala como plantilla">
+Copia esta lista en la descripción de tu PR de lanzamiento o en la definición de "terminado" del equipo. Una checklist que se revisa en cada release vale más que una perfecta que nadie mira.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "¿Por qué probar con next build && next start antes de lanzar, además de next dev?",
+    options: [
+      "Porque dev no soporta TypeScript",
+      "Porque el comportamiento de caché, prefetch y CSS en producción difiere de desarrollo",
+      "Porque start es más rápido",
+      "No hace falta"
+    ],
+    answer: 1,
+    why: "Muchos problemas (orden de CSS, caché, NEXT_PUBLIC) solo aparecen en el build de producción."
+  },
+  {
+    question: "¿Basta con proteger las rutas en Proxy para la seguridad de las Server Actions?",
+    options: ["Sí", "No: cada acción debe autenticar y autorizar por sí misma", "Solo en producción", "Solo con CSP"],
+    answer: 1,
+    why: "Las Server Actions son endpoints POST alcanzables directamente."
+  }
+]} />

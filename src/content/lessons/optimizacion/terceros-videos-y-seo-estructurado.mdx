@@ -1,0 +1,123 @@
+Tres temas pequeños que se repiten en casi todos los proyectos reales: integrar servicios de terceros sin hundir el rendimiento, mostrar vídeo y describir el contenido a los buscadores con datos estructurados.
+
+## `@next/third-parties`
+
+Es una librería oficial con componentes optimizados para los servicios de Google más usados. Cargan los scripts **después de la hidratación** y, en el caso de los embebidos, con fachadas ligeras.
+
+```bash
+npm install @next/third-parties@latest
+```
+
+```tsx title="app/layout.tsx"
+import { GoogleTagManager } from "@next/third-parties/google";
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html lang="es">
+      <GoogleTagManager gtmId="GTM-XXXXXXX" />
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+| Componente | Para qué |
+| --- | --- |
+| `GoogleTagManager` + `sendGTMEvent` | Contenedor de GTM y eventos al `dataLayer` |
+| `GoogleAnalytics` + `sendGAEvent` | GA4 directo sin GTM |
+| `GoogleMapsEmbed` | Mapa embebido con carga diferida |
+| `YouTubeEmbed` | Vídeo de YouTube con una fachada ligera en lugar del iframe completo |
+
+Para cualquier otro servicio, `next/script` con la estrategia adecuada (lección de bundle) cubre el caso.
+
+## Vídeo
+
+La guía distingue dos casos:
+
+<Columns>
+<Column title="Vídeo propio: <video>">
+
+Para vídeos alojados por ti (o en un almacenamiento como Vercel Blob o S3):
+
+- `preload="none"` si no es lo primero que se ve.
+- `muted` + `playsInline` si debe reproducirse solo (los navegadores bloquean autoplay con sonido).
+- Varias `<source>` (WebM, MP4) y subtítulos con `<track>`.
+- Un `poster` para evitar el hueco en blanco.
+
+</Column>
+<Column title="Vídeo de un servicio: <iframe>">
+
+YouTube, Vimeo y similares se embeben con `<iframe loading="lazy">`. El iframe completo carga mucho JavaScript del proveedor: una **fachada** (una imagen con botón de play que monta el iframe al pulsar) ahorra ese coste hasta que hace falta, que es lo que hace `YouTubeEmbed`.
+
+</Column>
+</Columns>
+
+Para cargar el vídeo sin bloquear la página, la guía propone obtener la URL en un Server Component dentro de `<Suspense>`:
+
+```tsx
+<Suspense fallback={<p>Cargando vídeo…</p>}>
+  <VideoComponent />
+</Suspense>
+```
+
+Para necesidades más avanzadas (streaming adaptativo, transcodificación) existen `next-video`, Mux o Cloudinary.
+
+## Datos estructurados con JSON-LD
+
+JSON-LD describe el contenido de la página en un vocabulario que entienden los buscadores (Schema.org): productos, artículos, recetas, eventos, preguntas frecuentes. La recomendación oficial es renderizarlo como un `<script>` en el propio `page.tsx`:
+
+```tsx title="app/productos/[id]/page.tsx"
+export default async function Producto({ params }: PageProps<"/productos/[id]">) {
+  const { id } = await params;
+  const producto = await getProducto(id);
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    name: producto.nombre,
+    image: producto.imagen,
+    description: producto.descripcion,
+  };
+
+  return (
+    <section>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
+      />
+      {/* … */}
+    </section>
+  );
+}
+```
+
+<Callout kind="cuidado" title="Escapa el contenido">
+`JSON.stringify` no escapa `<`. Si un campo contiene `</script>`, el navegador cerraría la etiqueta y el resto se interpretaría como HTML: una vía de XSS. Sustituir `<` por `<` lo neutraliza. Para datos complejos, la librería `serialize-javascript` es otra opción.
+</Callout>
+
+Valida el resultado con la herramienta de resultados enriquecidos de Google o el validador de Schema.org. Para tipar el objeto, el paquete `schema-dts` aporta los tipos de Schema.org en TypeScript.
+
+<Quiz items={[
+  {
+    question: "¿Por qué YouTubeEmbed de @next/third-parties mejora el rendimiento frente a un iframe directo?",
+    options: [
+      "Porque comprime el vídeo",
+      "Porque usa una fachada ligera y no carga el reproductor completo hasta que hace falta",
+      "Porque sirve el vídeo desde tu dominio",
+      "No lo mejora"
+    ],
+    answer: 1,
+    why: "El reproductor de YouTube carga mucho JavaScript; la fachada lo pospone."
+  },
+  {
+    question: "¿Por qué reemplazar < por \\u003c al serializar JSON-LD?",
+    options: [
+      "Por compatibilidad con Safari",
+      "Para evitar que un </script> en los datos cierre la etiqueta e inyecte HTML",
+      "Porque Schema.org lo exige",
+      "Para reducir tamaño"
+    ],
+    answer: 1,
+    why: "Es una defensa contra XSS cuando el contenido viene de usuarios o de un CMS."
+  }
+]} />

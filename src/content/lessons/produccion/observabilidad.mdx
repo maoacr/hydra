@@ -1,0 +1,115 @@
+Una app en producción es una caja negra si no mide. Next.js ofrece tres niveles de observabilidad: **métricas de experiencia** en el navegador, **instrumentación** del cliente y del servidor, y **trazas** con OpenTelemetry.
+
+## Web Vitals en el navegador
+
+Las Core Web Vitals miden lo que el usuario percibe. Next.js reporta estas:
+
+| Métrica | Qué mide | Afectada por |
+| --- | --- | --- |
+| **TTFB** | Tiempo hasta el primer byte | Render del servidor, CDN, PPR |
+| **FCP** | Primer contenido pintado | Static shell, CSS bloqueante |
+| **LCP** | Mayor elemento pintado | Imagen principal (`preload`), streaming |
+| **CLS** | Desplazamientos inesperados del layout | Imágenes sin tamaño, fuentes, fallbacks de distinto alto |
+| **INP** | Latencia de las interacciones | JavaScript pesado, hidratación |
+
+El hook `useReportWebVitals` entrega cada métrica a medida que el navegador la calcula:
+
+```tsx title="app/_components/web-vitals.tsx"
+"use client";
+
+import { useReportWebVitals } from "next/web-vitals";
+
+export function WebVitals() {
+  useReportWebVitals((metric) => {
+    const body = JSON.stringify(metric); // { name, value, rating, id, … }
+    // sendBeacon sobrevive al cierre de la pestaña; fetch con keepalive como alternativa
+    if (navigator.sendBeacon) navigator.sendBeacon("/api/vitals", body);
+    else fetch("/api/vitals", { body, method: "POST", keepalive: true });
+  });
+  return null;
+}
+```
+
+Se monta una vez en el layout raíz. Al ser un Client Component pequeño y aislado, no convierte nada más en cliente. Si usas Vercel, su servicio gestionado (Speed Insights) recoge lo mismo sin código.
+
+## `instrumentation-client.ts`: antes que la app
+
+Un archivo `instrumentation-client.ts` en la raíz se ejecuta **antes** del código de tu aplicación en el navegador. Es el sitio para inicializar analítica, monitoreo de errores (Sentry, etc.) o *performance marks* globales:
+
+```ts title="instrumentation-client.ts"
+window.addEventListener("error", (event) => reportError(event.error));
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+```
+
+## `instrumentation.ts`: el servidor
+
+Lo vimos en la lección de runtime: `register()` se ejecuta una vez al arrancar cada instancia y `onRequestError` recibe todos los errores que Next.js captura en el servidor (render, Server Actions, Route Handlers, Proxy), con la ruta y el tipo. Es el punto único para enviar errores a tu sistema de observabilidad.
+
+## OpenTelemetry
+
+Next.js está instrumentado con OpenTelemetry: genera **spans** automáticamente para cada petición, cada render de ruta, cada `fetch` y cada `generateMetadata`, entre otros. Para exportarlos, la forma más simple es `@vercel/otel` (funciona en cualquier plataforma, no solo en Vercel):
+
+```bash
+npm install @vercel/otel @opentelemetry/sdk-logs @opentelemetry/api-logs @opentelemetry/instrumentation
+```
+
+```ts title="instrumentation.ts"
+import { registerOTel } from "@vercel/otel";
+
+export function register() {
+  registerOTel({ serviceName: "hydra" });
+}
+```
+
+Los spans se envían a un **OpenTelemetry Collector** que los reenvía a tu backend (Jaeger, Grafana Tempo, Honeycomb, Datadog…).
+
+| Span por defecto | Qué cubre |
+| --- | --- |
+| `[http.method] [next.route]` | La petición completa |
+| `render route (app) [next.route]` | El render de la ruta |
+| `fetch [http.method] [http.url]` | Cada `fetch` del servidor |
+| `executing api route (app) [next.route]` | Un Route Handler |
+| `generateMetadata [next.page]` | La metadata de la página |
+
+Con `NEXT_OTEL_VERBOSE=1` se emiten más spans; con `NEXT_OTEL_FETCH_DISABLED=1` se desactiva el de `fetch` si usas tu propia instrumentación.
+
+### Spans propios
+
+```ts
+import { trace } from "@opentelemetry/api";
+
+export async function getInforme(id: string) {
+  return trace.getTracer("hydra").startActiveSpan("getInforme", async (span) => {
+    try {
+      span.setAttribute("informe.id", id);
+      return await db.informe.findUnique({ where: { id } });
+    } finally {
+      span.end();
+    }
+  });
+}
+```
+
+<Callout kind="produccion" title="Mide antes de optimizar">
+Las lecciones de renderizado te dan hipótesis ("este dato debería ir en su propio Suspense"). La observabilidad te dice cuál importa: un LCP malo en móvil y un span de 900 ms en un `fetch` concreto son mejores guías que cualquier intuición.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "¿Por qué usar navigator.sendBeacon para enviar Web Vitals?",
+    options: [
+      "Es más rápido que fetch",
+      "La petición se completa aunque el usuario cierre la pestaña",
+      "Evita CORS",
+      "Comprime los datos"
+    ],
+    answer: 1,
+    why: "Muchas métricas (como CLS o INP finales) se reportan al ocultar la página."
+  },
+  {
+    question: "¿Dónde inicializas un SDK de monitoreo de errores del navegador para que capture desde el principio?",
+    options: ["En un useEffect del layout", "En instrumentation-client.ts", "En proxy.ts", "En next.config.ts"],
+    answer: 1,
+    why: "Se ejecuta antes que el código de la aplicación."
+  }
+]} />

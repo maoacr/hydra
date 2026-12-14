@@ -17,8 +17,8 @@ export default function CurriculumPage() {
       </p>
       <h1 className="display mt-3 text-[clamp(2.4rem,6vw,4.2rem)] text-ink">Temario</h1>
       <p className="mt-4 max-w-2xl text-lg text-ink-soft">
-        Ordenado para leerse de arriba abajo, pero cada lección se sostiene sola. El módulo 03 es el núcleo: si vienes por
-        los patrones de renderizado, empieza ahí.
+        Ordenado de lo conceptual a lo operativo: primero cómo funciona Next.js por dentro, después cómo se construye una
+        app real (datos, seguridad, UX) y al final cómo se prueba, despliega y escala. Cada lección se sostiene sola.
       </p>
 
       <ol className="mt-12 space-y-12">

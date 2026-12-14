@@ -1,0 +1,149 @@
+Con Cache Components, la sesión se lee **en la petición**, así que no puede formar parte del static shell. El reto es que una página con usuario siga siendo rápida: lo que no depende de la sesión debe salir del CDN, y lo que sí, llegar por streaming sin bloquear al resto. La guía oficial *Authentication with Cache Components* lo resuelve en seis pasos; esta lección los recorre con el laboratorio como ejemplo.
+
+## Paso 1: leer el usuario con `'use cache: private'`
+
+Una sesión es válida durante un tiempo, así que darle un tiempo de vida permite que el framework la prefetchee. Pero:
+
+- Un `'use cache'` normal (o `remote`) **no puede llamar a `cookies()`**.
+- No puedes "extraer el valor y pasarlo como argumento", porque leer la cookie es justo lo que hace el helper de sesión, y validarla depende de la hora actual (caducidad).
+
+Para eso existe **`'use cache: private'`**: puede leer `cookies()`, `headers()` y `searchParams`; reutiliza el resultado dentro de la petición y lo guarda en la memoria del navegador, pero **nunca en cachés del servidor**.
+
+```ts title="src/lib/lab/auth/dal.ts"
+export async function getCurrentUser(): Promise<CurrentUser | null> {
+  "use cache: private";
+  cacheLife({ stale: 60, revalidate: 300, expire: 3600 });
+
+  const session = await readSession();
+  if (!session) return null;
+  const user = findUserById(session.userId);
+  return user ? { id: user.id, name: user.name, role: user.role } : null;
+}
+```
+
+`'use cache: private'` acepta `cookies()`, `headers()` y `searchParams`, pero **no** `connection()`. Y si llamas a `redirect()` dentro, no se cachea: interrumpe el render lanzando, así que solo se guarda un usuario resuelto.
+
+## Paso 2: mostrar al usuario sin bloquear la página
+
+Un componente que lee la sesión **debe** estar dentro de un `<Suspense>`: con Cache Components, leer `cookies()` fuera de una frontera es un error de build. La frontera es, además, lo que mantiene rápido todo lo demás.
+
+```tsx
+export default function Page() {
+  return (
+    <main>
+      <Anuncios />                         {/* cacheado: entra al static shell */}
+      <Suspense fallback={<Skeleton />}>
+        <PanelDeCuenta />                  {/* lee la sesión: llega por streaming */}
+      </Suspense>
+    </main>
+  );
+}
+```
+
+<Callout kind="cuidado" title="El await de sesión en el layout">
+Un `await getCurrentUser()` al principio de un layout retiene **todo el segmento**, incluido `{children}`, detrás de esa lectura. Empújalo a un componente dentro de una frontera, igual que harías con `params` (lección de PPR).
+</Callout>
+
+## Paso 3: compartir el usuario sin volver a leer la sesión
+
+Los Server Components pueden llamar a `getCurrentUser()` tantas veces como quieran (la caché privada deduplica). Para los Client Components, la guía propone crear la **promesa** una vez y repartirla por contexto:
+
+```tsx title="app/user-provider.tsx"
+"use client";
+import { createContext, use } from "react";
+
+const UserContext = createContext<Promise<User> | null>(null);
+
+export function UserProvider({ userPromise, children }: { userPromise: Promise<User>; children: React.ReactNode }) {
+  return <UserContext value={userPromise}>{children}</UserContext>;
+}
+
+export function useUser() {
+  const promise = use(UserContext);
+  if (!promise) throw new Error("useUser fuera de UserProvider");
+  return use(promise); // suspende hasta resolver: usar dentro de <Suspense>
+}
+```
+
+El Server Component crea la promesa **sin esperarla** y se la pasa al provider; cada consumidor la lee con `use()` dentro de su propio `<Suspense>`, así que el resto del layout no espera a la sesión.
+
+## Paso 4: cachear datos por usuario sin filtrarlos
+
+Dos opciones, según la guía:
+
+- **En el servidor**: pasar el `userId` a un `'use cache'` normal. El id forma parte de la clave: una entrada por usuario.
+- **Solo en el navegador**: `'use cache: private'` en la función de datos.
+
+```ts title="src/lib/lab/auth/dal.ts"
+export async function getMyNotes() {
+  const user = await getCurrentUser();   // acierto en la caché privada: no relee la cookie
+  if (!user) return null;
+  return getNotesByUserId(user.id);
+}
+
+async function getNotesByUserId(userId: string) {   // NO exportada
+  "use cache";
+  cacheLife("hours");
+  cacheTag(`lab-notas-${userId}`);
+  return db.notas.findMany({ where: { userId } });
+}
+```
+
+La función con el id **no se exporta**: si lo estuviera, cualquier llamador podría pedir las notas de otro usuario pasando otro id. Resolver el usuario dentro de la función exportada es lo que lo hace seguro.
+
+<Callout kind="cuidado" title="Las claves y etiquetas se guardan en texto plano">
+Los argumentos de una función cacheada y los valores de `cacheTag` se serializan tal cual en la clave, sin hash. Usa identificadores estables (`userId`), nunca emails, tokens u otros datos sensibles como argumento o etiqueta.
+</Callout>
+
+## Paso 5: actualizar datos derivados de la sesión
+
+En la Server Action, **vuelve a leer la sesión** (que la acción se autorice a sí misma) y refresca con `updateTag` la misma etiqueta:
+
+```ts title="app/lab/autenticacion/actions.ts"
+export async function addNote(_prev: FormState, formData: FormData) {
+  const session = await readSession();
+  if (!session) return { error: "Tu sesión caducó." };
+  saveNote(session.userId, String(formData.get("text")));
+  updateTag(`lab-notas-${session.userId}`);
+  return { ok: true };
+}
+```
+
+## Paso 6: navegaciones instantáneas con sesión
+
+Las lecturas cacheadas ya tienen tiempo de vida, así que esto ocurre casi solo. Dos condiciones lo mantienen:
+
+- Si ajustas `cacheLife`, deja `stale` en **30 s o más**; por debajo, el ámbito sale del prefetch.
+- Si la ruta además depende de la URL (`params`, `searchParams`), los enlaces hacia ella necesitan `<Link prefetch={true}>`.
+
+## Migrar una app existente
+
+Al activar Cache Components, la validación de navegación instantánea marcará **cada** ruta que lee la sesión. No hace falta resolverlas todas antes de publicar: `export const instant = false` en la página o el layout permite que siga bloqueando en el servidor mientras adoptas los patrones ruta a ruta.
+
+<LabLink slug="autenticacion" />
+
+<Quiz items={[
+  {
+    question: "¿Qué directiva permite leer cookies() dentro de un ámbito cacheado?",
+    options: ["'use cache'", "'use cache: remote'", "'use cache: private'", "Ninguna"],
+    answer: 2,
+    why: "La variante private lee runtime APIs y nunca guarda el resultado en cachés del servidor."
+  },
+  {
+    question: "¿Por qué getNotesByUserId no se exporta en la DAL del laboratorio?",
+    options: [
+      "Porque 'use cache' lo exige",
+      "Para que nadie pueda pedir notas de otro usuario pasando un id arbitrario",
+      "Por tamaño del bundle",
+      "Porque no funciona con updateTag"
+    ],
+    answer: 1,
+    why: "Solo la función exportada, que resuelve el usuario desde la sesión, puede llamarla."
+  },
+  {
+    question: "¿Qué valor es inapropiado como argumento de una función cacheada?",
+    options: ["El id del usuario", "El email o un token de sesión", "El slug de un post", "El idioma"],
+    answer: 1,
+    why: "Argumentos y etiquetas se guardan en texto plano en la clave de caché."
+  }
+]} />

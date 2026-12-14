@@ -1,0 +1,151 @@
+En una SPA, los filtros de un listado suelen vivir en `useState`: se pierden al recargar, no se pueden compartir y el botón "atrás" no los deshace. En el App Router la alternativa natural es guardar ese estado **en la URL**. Es más que una convención: la URL es el único estado que ven a la vez el servidor (que filtra los datos), el cliente (que pinta los controles) y el usuario (que la comparte).
+
+## Qué estado va en la URL
+
+| Va en la URL | No va en la URL |
+| --- | --- |
+| Búsqueda, filtros, orden, página | Lo que se escribe antes de confirmar (borradores largos) |
+| Pestaña activa de una vista | Estado puramente visual (hover, menús abiertos) |
+| Elemento seleccionado (`?id=42`) | Datos sensibles (tokens, emails) |
+| Diálogos que deben poder enlazarse (`?editar=1`) | Estado que cambia decenas de veces por segundo |
+
+## Leer: en el servidor o en el cliente
+
+<Columns>
+<Column title="Server Component: searchParams">
+
+La prop `searchParams` de `page.tsx` es una **promesa**. Leerla es acceder a datos de la petición, así que va dentro de un `<Suspense>`. Es donde filtras los datos.
+
+```tsx
+async function Resultados({ searchParams }) {
+  const { q } = await searchParams;
+  return <Lista items={await buscar(q)} />;
+}
+```
+
+</Column>
+<Column title="Client Component: useSearchParams">
+
+`useSearchParams()` devuelve un `URLSearchParams` de solo lectura. Es donde pintas controles que reflejan el estado actual.
+
+```tsx
+"use client";
+const searchParams = useSearchParams();
+const q = searchParams.get("q") ?? "";
+```
+
+</Column>
+</Columns>
+
+Recuerda que los **layouts no reciben `searchParams`** (no se vuelven a renderizar al navegar). Si un componente del layout lo necesita, usa `useSearchParams` en un Client Component.
+
+### `useSearchParams` y el prerender
+
+Si la ruta se prerenderiza, `useSearchParams` hace que el árbol de Client Components **hasta el `<Suspense>` más cercano** se renderice en el cliente (en el build no hay query string). Envuélvelo en `<Suspense>` para que todo lo que está por encima entre al HTML inicial. Con Cache Components hay un matiz: si algún otro componente de la ruta ya lee datos de la petición (por ejemplo `cookies()`), Next.js renderiza esa frontera en el servidor con los parámetros reales.
+
+## Escribir: tres herramientas
+
+1. **`<Link>`** con la URL completa: paginación, pestañas. Prefetch, accesible y funciona sin JavaScript.
+2. **`<Form action="">`** de `next/form`: filtros que se aplican al enviar. GET a la misma ruta, navegación cliente y mejora progresiva.
+3. **`useRouter().replace()`** para cambios continuos (búsqueda mientras se escribe), con debounce y dentro de una transición.
+
+```tsx title="app/lab/url/search-box.tsx"
+"use client";
+
+export function SearchBox() {
+  const searchParams = useSearchParams();
+  const pathname = usePathname();
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+
+  const updateQuery = (value: string) => {
+    const params = new URLSearchParams(searchParams); // copia mutable
+    if (value) params.set("q", value);
+    else params.delete("q");
+    params.delete("pagina");                          // nueva búsqueda, página 1
+    startTransition(() => router.replace(`${pathname}?${params}`, { scroll: false }));
+  };
+  // …input con onChange={(e) => updateQuery(e.target.value)} y debounce de 300 ms
+}
+```
+
+- **`replace` y no `push`**: una entrada de historial por tecla haría inútil el botón atrás.
+- **`startTransition`**: mientras el servidor renderiza los nuevos resultados, la UI anterior sigue visible e interactiva y `isPending` permite mostrar un indicador discreto. `router.push` y `router.replace` ya no devuelven una promesa en el App Router: el pendiente se obtiene así.
+- **`scroll: false`**: no saltar arriba en cada actualización.
+
+## Validar siempre en el servidor
+
+Los parámetros de la URL son **entrada no confiable**: cualquiera puede escribir `?pagina=-3&orden=<script>`. Normaliza antes de usar:
+
+```ts title="src/lib/lab/store-catalog.ts"
+export function parseCatalogQuery(params: Record<string, string | string[] | undefined>): CatalogQuery {
+  const single = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+  const page = Number.parseInt(single(params.pagina), 10);
+  return {
+    q: single(params.q).trim().slice(0, 60),
+    category: CATEGORIES.includes(single(params.categoria)) ? single(params.categoria) : null,
+    sort: SORTS.includes(single(params.orden)) ? single(params.orden) : "relevancia",
+    page: Number.isInteger(page) && page > 0 ? page : 1,
+  };
+}
+```
+
+Fíjate en el caso del array: `?q=a&q=b` llega como `["a", "b"]`.
+
+## Los otros hooks de navegación
+
+| Hook | Devuelve | Uso típico |
+| --- | --- | --- |
+| `usePathname()` | `/lab/url` | Resaltar el enlace activo |
+| `useParams()` | `{ id: "42" }` | Leer segmentos dinámicos desde un Client Component |
+| `useSelectedLayoutSegment()` | El segmento hijo activo de un layout | Pestañas dentro de un layout |
+| `useSelectedLayoutSegments()` | Todos los segmentos activos debajo del layout | Breadcrumbs |
+| `useRouter()` | `push`, `replace`, `back`, `refresh`, `prefetch` | Navegar desde eventos |
+
+Todos son de `next/navigation` y solo funcionan en Client Components. En el Pages Router, `useRouter` venía de `next/router` y devolvía `query` y `pathname`; en el App Router esas piezas están separadas en hooks distintos.
+
+<LabLink slug="url" />
+
+<Challenge title="Añade un filtro de precio máximo">
+
+1. Añade `?max=` a `parseCatalogQuery` y a `queryCatalog` en `src/lib/lab/store-catalog.ts`, validando que sea un número positivo.
+2. Añade un `<input type="range" name="max">` al `<Form>` de filtros en `src/app/lab/url/page.tsx`.
+3. Comprueba que la paginación conserva `max` (pista: `catalogHref`).
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "¿Por qué usar router.replace y no router.push en una búsqueda en vivo?",
+    options: [
+      "Porque push no actualiza la URL",
+      "Para no crear una entrada de historial por cada tecla",
+      "Porque replace es más rápido en el servidor",
+      "Porque push recarga la página"
+    ],
+    answer: 1,
+    why: "Con push, el botón atrás recorrería cada estado intermedio de la búsqueda."
+  },
+  {
+    question: "Un componente con useSearchParams no está dentro de ningún Suspense en una ruta prerenderizada. ¿Qué pasa?",
+    options: [
+      "Nada",
+      "Todo el árbol cliente hasta la raíz se renderiza en el cliente, y Next.js lo señala",
+      "Error 500",
+      "Los parámetros se leen en el build"
+    ],
+    answer: 1,
+    why: "La frontera de Suspense limita qué parte se renderiza en el cliente; sin ella, el alcance es todo el árbol."
+  },
+  {
+    question: "¿Por qué validar searchParams en el servidor si los controles ya restringen los valores?",
+    options: [
+      "No hace falta",
+      "Porque la URL la puede escribir cualquiera: es entrada no confiable",
+      "Por SEO",
+      "Porque TypeScript no los tipa"
+    ],
+    answer: 1,
+    why: "Los controles son UX; la URL se puede editar o compartir con cualquier valor."
+  }
+]} />

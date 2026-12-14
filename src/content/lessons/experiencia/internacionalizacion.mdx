@@ -1,0 +1,158 @@
+El App Router no trae un sistema de i18n integrado como tenía el Pages Router (`i18n` en la config). En su lugar, la internacionalización se construye con piezas generales: **segmentos dinámicos** para el idioma, **Proxy** para elegirlo y **Server Components** para cargar las traducciones sin enviarlas al cliente.
+
+## Vocabulario
+
+- **Locale**: identificador de idioma y preferencias regionales. `es-CO` es español de Colombia; `es` es español sin región.
+- **Internacionalización (i18n)**: preparar la app para varios locales (rutas, formatos).
+- **Localización (l10n)**: el contenido traducido en sí.
+
+## 1. Rutas por idioma
+
+Todo lo que dependa del idioma cuelga de un segmento `[lang]`:
+
+```text
+app/
+└── [lang]/
+    ├── layout.tsx      ← layout raíz: <html lang={…}>
+    ├── page.tsx        → /es, /en
+    └── productos/
+        └── page.tsx    → /es/productos
+```
+
+Con Cache Components, cada idioma se prerenderiza listándolo en `generateStaticParams`:
+
+```tsx title="app/[lang]/layout.tsx"
+export function generateStaticParams() {
+  return [{ lang: "es" }, { lang: "en" }];
+}
+```
+
+La alternativa son **dominios por idioma** (`misitio.co`, `mysite.com`), que se resuelven igual pero en Proxy, leyendo el host.
+
+## 2. Elegir el idioma en Proxy
+
+El navegador envía sus preferencias en la cabecera `Accept-Language`. Proxy la lee y redirige las URLs sin idioma:
+
+```ts title="src/proxy.ts"
+export function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname === "/lab/i18n") {
+    const locale = negotiateLocale(request.headers.get("accept-language"));
+    return NextResponse.redirect(new URL(`/lab/i18n/${locale}`, request.url));
+  }
+}
+```
+
+La documentación recomienda `@formatjs/intl-localematcher` y `negotiator` para una negociación completa (calidades `q`, regiones, fallbacks). El laboratorio usa una versión mínima para que se vea el mecanismo. En una app real, guarda también la elección explícita del usuario en una cookie y dale prioridad sobre la cabecera.
+
+## 3. Diccionarios en el servidor
+
+```ts title="app/[lang]/dictionaries.ts"
+import "server-only";
+
+const dictionaries = {
+  es: () => import("./dictionaries/es.json").then((m) => m.default),
+  en: () => import("./dictionaries/en.json").then((m) => m.default),
+};
+
+export type Locale = keyof typeof dictionaries;
+export const hasLocale = (value: string): value is Locale => value in dictionaries;
+export const getDictionary = (locale: Locale) => dictionaries[locale]();
+```
+
+```tsx title="app/[lang]/page.tsx"
+export default async function Page({ params }: PageProps<"/[lang]">) {
+  const { lang } = await params;
+  if (!hasLocale(lang)) notFound();     // /fr → UI de not-found (+ noindex)
+  const dict = await getDictionary(lang);
+  return <button>{dict.products.cart}</button>;
+}
+```
+
+<Callout kind="cuidado" title="notFound() con Cache Components no siempre es un 404 HTTP">
+`dynamicParams` no existe con Cache Components: un idioma fuera de `generateStaticParams` se resuelve en la petición. Si
+el shell ya salió en streaming, el status es **200** y Next.js inserta `<meta name="robots" content="noindex">` para que
+el buscador no lo indexe. Si necesitas un 404 real (por ejemplo, para un crawler estricto), valida el idioma en `proxy.ts`
+antes de que empiece el render.
+</Callout>
+
+Las ventajas de hacerlo en Server Components: **el diccionario no llega al bundle del cliente** (solo el HTML ya traducido) y cada idioma carga solo su archivo. Para Client Components, pasa como props las cadenas que necesitan, no el diccionario entero.
+
+## 4. `next/root-params`: el idioma en cualquier Server Component
+
+Pasar `lang` por props a través de diez componentes es incómodo. Si el segmento está **antes del layout raíz** (`app/[lang]/layout.tsx`), es un *root param* y se puede leer desde cualquier Server Component o utilidad del servidor:
+
+```tsx title="app/[lang]/layout.tsx"
+import { lang } from "next/root-params";
+
+export default async function RootLayout({ children }: LayoutProps<"/[lang]">) {
+  return (
+    <html lang={await lang()}>
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+- Cada root param se exporta como una función asíncrona con el nombre de la carpeta. Los nombres deben ser identificadores válidos de JavaScript: `[post-slug]` no sirve.
+- Funciona en Server Components y utilidades del servidor; **no** en Client Components, Server Actions ni Route Handlers.
+- Dentro de un `'use cache'`, Next.js detecta qué root params se usan y **solo esos** entran en la clave de caché: una entrada por idioma, automáticamente.
+
+<Callout kind="nota" title="Por qué el laboratorio no usa root params">
+El laboratorio vive en `/lab/i18n/[lang]`, debajo del layout raíz de Hydra, así que `lang` es un parámetro normal y se lee con `params`. Para usar `next/root-params`, el segmento de idioma debe ser la raíz de la app (`app/[lang]/layout.tsx`).
+</Callout>
+
+## 5. Formatos con `Intl`
+
+Las traducciones son la mitad del trabajo; la otra mitad son los **formatos**. La API `Intl` del runtime lo resuelve sin dependencias:
+
+```ts
+new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP" }).format(389900);
+// "$ 389.900" (COP no usa decimales)
+new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" }).format(fecha);
+// "Monday, December 14, 2026"
+```
+
+Fija siempre la zona horaria al formatear fechas en el servidor; si no, el resultado depende de dónde corra la función (y en un Client Component provocaría un mismatch de hidratación).
+
+## SEO multilingüe
+
+Añade `alternates.languages` en la metadata para que los buscadores relacionen las versiones, y `hrefLang` en los enlaces que cambian de idioma:
+
+```ts
+export const metadata = {
+  alternates: { languages: { es: "/es", en: "/en" } },
+};
+```
+
+<LabLink slug="i18n" />
+
+<Quiz items={[
+  {
+    question: "¿Dónde se recomienda decidir el idioma de una URL sin prefijo?",
+    options: ["En un Client Component", "En Proxy, leyendo Accept-Language", "En generateStaticParams", "En el layout con useEffect"],
+    answer: 1,
+    why: "Proxy corre antes de la ruta y puede redirigir a /es o /en según la cabecera."
+  },
+  {
+    question: "¿Qué ventaja tiene cargar diccionarios en Server Components?",
+    options: [
+      "Se cachean en localStorage",
+      "El diccionario no llega al bundle del cliente; solo el HTML traducido",
+      "Permite cambiar de idioma sin navegar",
+      "Ninguna"
+    ],
+    answer: 1,
+    why: "El servidor resuelve las cadenas y envía el resultado."
+  },
+  {
+    question: "¿Cuándo es lang un root param accesible con next/root-params?",
+    options: [
+      "Siempre que exista un segmento [lang]",
+      "Cuando el segmento está antes del layout raíz (app/[lang]/layout.tsx)",
+      "Solo en Client Components",
+      "Solo con output: 'export'"
+    ],
+    answer: 1,
+    why: "Los root params son los segmentos dinámicos que aparecen hasta el layout raíz."
+  }
+]} />

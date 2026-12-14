@@ -1,0 +1,192 @@
+La lección de Server Actions cubrió el mecanismo. Esta cubre el **oficio**: cómo construir formularios que validan bien, informan bien, no pierden lo escrito y funcionan antes de que cargue JavaScript.
+
+## La anatomía de un formulario de producción
+
+```ts title="app/registro/schema.ts"
+import { z } from "zod";
+
+export const RegistroSchema = z.object({
+  nombre: z.string().trim().min(2, { error: "Mínimo 2 caracteres." }),
+  email: z.email({ error: "Introduce un email válido." }).trim(),
+  plan: z.enum(["gratis", "pro"]),
+});
+
+export type EstadoRegistro = {
+  ok: boolean;
+  errores?: Partial<Record<keyof z.infer<typeof RegistroSchema>, string[]>>;
+  mensaje?: string;
+  valores?: Record<string, string>;
+};
+```
+
+```ts title="app/registro/actions.ts"
+"use server";
+
+import { redirect } from "next/navigation";
+import { RegistroSchema, type EstadoRegistro } from "./schema";
+
+export async function registrar(_prev: EstadoRegistro, formData: FormData): Promise<EstadoRegistro> {
+  const datos = Object.fromEntries(formData);
+  const parsed = RegistroSchema.safeParse(datos);
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errores: parsed.error.flatten().fieldErrors,
+      valores: datos as Record<string, string>, // para no perder lo escrito
+    };
+  }
+
+  await crearCuenta(parsed.data);
+  redirect("/bienvenida"); // fuera de cualquier try/catch
+}
+```
+
+Cuatro decisiones de diseño:
+
+1. **El esquema es la fuente de verdad** de tipos y mensajes, y se valida **siempre en el servidor**. Los atributos HTML (`required`, `type="email"`) son UX, no seguridad.
+2. **Los errores esperados se devuelven**, no se lanzan.
+3. **Se devuelven los valores enviados** para restaurarlos: React 19 reinicia los campos no controlados al terminar la acción.
+4. **`redirect()` va fuera de `try/catch`**, porque funciona lanzando una señal.
+
+## La parte cliente
+
+```tsx title="app/registro/formulario.tsx"
+"use client";
+
+import { useActionState } from "react";
+import { registrar } from "./actions";
+import { BotonEnviar } from "./boton-enviar";
+
+export function Formulario() {
+  const [estado, accion] = useActionState(registrar, { ok: false });
+
+  return (
+    <form action={accion} noValidate>
+      <label htmlFor="nombre">Nombre</label>
+      <input
+        id="nombre"
+        name="nombre"
+        defaultValue={estado.valores?.nombre}
+        aria-invalid={estado.errores?.nombre ? true : undefined}
+        aria-describedby={estado.errores?.nombre ? "nombre-error" : undefined}
+      />
+      {estado.errores?.nombre ? <p id="nombre-error">{estado.errores.nombre[0]}</p> : null}
+      {/* …resto de campos… */}
+      <BotonEnviar />
+    </form>
+  );
+}
+```
+
+```tsx title="app/registro/boton-enviar.tsx"
+"use client";
+import { useFormStatus } from "react-dom";
+
+export function BotonEnviar() {
+  const { pending } = useFormStatus(); // estado del <form> padre
+  return <button disabled={pending}>{pending ? "Creando cuenta…" : "Crear cuenta"}</button>;
+}
+```
+
+`useFormStatus` debe usarse en un componente **hijo** del `<form>`: lee el estado del formulario que lo contiene. Es la forma de tener botones de envío reutilizables sin pasar `pending` por props.
+
+## Argumentos extra: `bind` mejor que inputs ocultos
+
+```tsx
+const actualizarConId = actualizarUsuario.bind(null, usuario.id);
+<form action={actualizarConId}>…</form>
+```
+
+```ts
+"use server";
+export async function actualizarUsuario(id: string, formData: FormData) { /* … */ }
+```
+
+Un `<input type="hidden">` también funciona, pero su valor queda en el HTML sin codificar. `bind` funciona en Server y Client Components y mantiene la mejora progresiva. En ambos casos **el id llega del cliente**: verifica en la acción que el usuario puede tocar ese recurso.
+
+## Varias acciones en un formulario
+
+Los botones aceptan `formAction`, que sustituye a la acción del `<form>`:
+
+```tsx
+<form action={publicar}>
+  <textarea name="contenido" />
+  <button formAction={guardarBorrador}>Guardar borrador</button>
+  <button>Publicar</button>
+</form>
+```
+
+## Envío programático y atajos
+
+`form.requestSubmit()` dispara el envío del formulario (con validación nativa y la Server Action), por ejemplo con `⌘ + Enter`:
+
+```tsx
+<textarea
+  name="mensaje"
+  onKeyDown={(e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") e.currentTarget.form?.requestSubmit();
+  }}
+/>
+```
+
+## Formularios de búsqueda: `next/form`
+
+Cuando el formulario **no muta datos sino que navega** (buscador, filtros), usa `<Form>` de `next/form` con un `action` de tipo **string**:
+
+```tsx
+import Form from "next/form";
+
+export function Buscador() {
+  return (
+    <Form action="/buscar">
+      <input name="q" />
+      <button>Buscar</button>
+    </Form>
+  );
+}
+```
+
+Se comporta como un `<form method="GET">` (los campos acaban en la query string), pero además **prefetchea** la ruta destino cuando el formulario es visible y hace una **navegación cliente** al enviar, conservando el estado. Con `action=""` navega a la misma ruta con los parámetros actualizados. Lo verás aplicado en la lección y el laboratorio de estado en la URL.
+
+## Subidas de archivos
+
+`FormData` incluye los `File` de los `<input type="file">`. Por defecto, el cuerpo de una Server Action está limitado a **1 MB**; se amplía con `experimental.serverActions.bodySizeLimit` en `next.config.ts`. Para archivos grandes, es mejor subir directamente a un almacenamiento (S3, Blob) con una URL firmada y enviar a la acción solo la referencia.
+
+<LabLink slug="acciones">El libro de visitas aplica validación en el servidor, errores por campo, valores restaurados y UI optimista.</LabLink>
+
+<Quiz items={[
+  {
+    question: "¿Dónde se usa useFormStatus?",
+    options: [
+      "En el componente que define el <form>",
+      "En un componente hijo del <form>",
+      "En la Server Action",
+      "En cualquier lugar de la página"
+    ],
+    answer: 1,
+    why: "useFormStatus lee el estado del formulario que contiene al componente."
+  },
+  {
+    question: "Tras un error de validación, los campos aparecen vacíos. ¿Qué falta?",
+    options: [
+      "Usar inputs controlados en todo el formulario",
+      "Devolver los valores enviados en el estado y usarlos como defaultValue",
+      "Desactivar JavaScript",
+      "Llamar a revalidatePath"
+    ],
+    answer: 1,
+    why: "React 19 reinicia los campos no controlados al terminar la acción; los defaultValue devueltos los restauran."
+  },
+  {
+    question: "Un buscador debe actualizar la URL con ?q= y navegar sin recargar. ¿Qué usas?",
+    options: [
+      "Una Server Action",
+      "<Form action='/buscar'> de next/form",
+      "Un Route Handler POST",
+      "useEffect con fetch"
+    ],
+    answer: 1,
+    why: "next/form con action string navega con GET, prefetchea y hace navegación cliente."
+  }
+]} />

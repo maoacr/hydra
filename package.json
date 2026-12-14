@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node scripts/generate-lab-sources.mjs",
+    "predev": "node scripts/generate-lesson-loaders.mjs && node scripts/generate-lab-sources.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/generate-lab-sources.mjs",
+    "prebuild": "node scripts/generate-lesson-loaders.mjs && node scripts/generate-lab-sources.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

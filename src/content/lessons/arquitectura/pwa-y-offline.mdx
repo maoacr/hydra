@@ -1,0 +1,109 @@
+Una Progressive Web App se instala en la pantalla de inicio, puede recibir notificaciones push y sigue siendo útil cuando la red falla. Next.js aporta piezas para las tres cosas, y desde la versión 16 un hook experimental, `useOffline`, que cambia cómo se comportan las navegaciones sin conexión.
+
+## 1. El manifest
+
+El App Router genera el manifest desde un archivo especial:
+
+```ts title="app/manifest.ts"
+import type { MetadataRoute } from "next";
+
+export default function manifest(): MetadataRoute.Manifest {
+  return {
+    name: "Hydra · Next.js en profundidad",
+    short_name: "Hydra",
+    description: "Laboratorio para dominar Next.js",
+    start_url: "/",
+    display: "standalone",
+    background_color: "#000000",
+    theme_color: "#000000",
+    icons: [
+      { src: "/icon-192x192.png", sizes: "192x192", type: "image/png" },
+      { src: "/icon-512x512.png", sizes: "512x512", type: "image/png" },
+    ],
+  };
+}
+```
+
+Con el manifest y HTTPS, los navegadores ofrecen instalar la app. En iOS, la guía recomienda mostrar instrucciones propias, porque Safari no muestra un aviso automático.
+
+## 2. Service worker y notificaciones push
+
+La guía oficial monta las notificaciones con piezas estándar de la plataforma web:
+
+1. **Claves VAPID** (`npx web-push generate-vapid-keys`) en variables de entorno; la pública con `NEXT_PUBLIC_`.
+2. Un **service worker** en `public/sw.js` que escucha el evento `push` y muestra la notificación con `self.registration.showNotification`.
+3. Un Client Component que registra el worker y crea la suscripción con `pushManager.subscribe`.
+4. **Server Actions** para guardar la suscripción y enviar notificaciones con la librería `web-push`.
+
+```js title="public/sw.js"
+self.addEventListener("push", (event) => {
+  const data = event.data?.json() ?? {};
+  event.waitUntil(self.registration.showNotification(data.title ?? "Hydra", { body: data.body, icon: "/icon.png" }));
+});
+```
+
+<Callout kind="cuidado" title="Cabeceras del service worker">
+Sirve `sw.js` con `Cache-Control: no-cache` (para que los usuarios reciban las actualizaciones) y una CSP estricta para ese archivo; la guía lo configura con `headers()` en `next.config.ts`. Y guarda las suscripciones en una base de datos, no en memoria.
+</Callout>
+
+## 3. Modo offline con `useOffline`
+
+Sin configuración, si la red cae durante una navegación cliente, una petición RSC o una Server Action, se lanza un error y la UI se rompe o muestra un error genérico. Con el flag experimental `useOffline`:
+
+```ts title="next.config.ts"
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+  experimental: { useOffline: true },
+};
+```
+
+…las navegaciones, peticiones de datos RSC, prefetches y Server Actions que fallan por falta de red **no lanzan**: quedan pendientes y **se reintentan solas** cuando vuelve la conexión. Mientras tanto, la UI se queda en su estado de carga (el fallback de `<Suspense>` o la transición pendiente de una acción).
+
+El problema: ese estado se ve igual que un servidor lento. El hook `useOffline` (de `next/offline`) devuelve si la app está sin conexión, para dar un feedback honesto:
+
+```tsx title="app/dashboard/offline-fallback.tsx"
+"use client";
+
+import { useOffline } from "next/offline";
+
+export function MetricsFallback() {
+  const isOffline = useOffline();
+  return <p>{isOffline ? "Sin conexión. Se cargará al volver la red." : "Cargando métricas…"}</p>;
+}
+```
+
+Usado como fallback del `<Suspense>` de un hueco dinámico, el usuario sabe si espera al servidor o a su conexión.
+
+### Lo que hace posible el modo offline
+
+El **App Shell prefetcheado** es lo que el usuario ve sin red: Next.js prefetchea el shell de cada `<Link>` visible, así que esa parte de la ruta ya está en el navegador. Con Cache Components, los huecos dinámicos dentro de `<Suspense>` son lo único que espera a la red. Sin Cache Components, un `loading.tsx` de segmento da el mismo comportamiento a nivel de segmento.
+
+<Callout kind="nota" title="Lo que no cubre">
+Los `fetch()` que haces tú en Client Components, y las librerías como SWR o TanStack Query, siguen con su propia política de reintentos. `useOffline` es una función **experimental**: su API puede cambiar.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "Con experimental.useOffline, ¿qué pasa con una Server Action enviada sin conexión?",
+    options: [
+      "Lanza un error de red",
+      "Queda pendiente y se reintenta sola al volver la conexión",
+      "Se guarda en localStorage",
+      "Se ejecuta en el service worker"
+    ],
+    answer: 1,
+    why: "La acción permanece en su transición pendiente hasta que hay red."
+  },
+  {
+    question: "¿Para qué sirve el hook useOffline?",
+    options: [
+      "Para guardar datos offline",
+      "Para mostrar un feedback distinto cuando la espera se debe a la falta de red y no a un servidor lento",
+      "Para registrar el service worker",
+      "Para cachear rutas"
+    ],
+    answer: 1,
+    why: "Sin él, un estado de carga offline es indistinguible de uno lento."
+  }
+]} />

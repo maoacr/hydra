@@ -1,0 +1,128 @@
+Dos problemas de arquitectura que se confunden por el nombre pero son opuestos:
+
+- **Multi-tenant**: **una** aplicación que sirve a **muchos clientes** (tenants), cada uno con su dominio o subdominio, su marca y sus datos. Típico de SaaS: `acme.tuapp.com`, `globex.tuapp.com`.
+- **Multi-Zones**: **muchas** aplicaciones de Next.js servidas bajo **un** dominio, cada una dueña de un conjunto de rutas. Típico de equipos grandes: `/blog` lo despliega un equipo, `/panel` otro.
+
+## Multi-tenant
+
+La documentación remite a su *Platforms Starter Kit* como arquitectura recomendada. Las piezas son las que ya conoces, combinadas:
+
+### 1. Identificar al tenant en Proxy
+
+```ts title="proxy.ts"
+import { NextResponse, type NextRequest } from "next/server";
+
+export function proxy(request: NextRequest) {
+  const host = request.headers.get("host") ?? "";
+  const tenant = host.split(".")[0]; // acme.tuapp.com → "acme"
+
+  if (host === "tuapp.com" || host === "www.tuapp.com") return NextResponse.next(); // sitio de marketing
+
+  const url = request.nextUrl.clone();
+  url.pathname = `/sites/${tenant}${url.pathname}`;
+  return NextResponse.rewrite(url); // la URL visible no cambia
+}
+```
+
+Un **rewrite**, no un redirect: el visitante sigue viendo `acme.tuapp.com/precios`, pero la app sirve `app/sites/[tenant]/precios/page.tsx`.
+
+### 2. Rutas por tenant y caché por tenant
+
+```text
+app/
+├── (marketing)/page.tsx           → tuapp.com
+└── sites/[tenant]/
+    ├── layout.tsx                 ← marca del tenant
+    └── precios/page.tsx
+```
+
+```ts
+export async function getTenant(slug: string) {
+  "use cache";
+  cacheLife("hours");
+  cacheTag(`tenant-${slug}`); // invalidar al editar su configuración
+  return db.tenant.findUnique({ where: { slug } });
+}
+```
+
+El slug forma parte de la clave de caché, así que cada tenant tiene su entrada. Lo **común** a todos (componentes, layout base) sigue en el static shell.
+
+### 3. Aislamiento de datos
+
+El tenant se resuelve en el servidor a partir del host, **nunca** de un parámetro que el cliente pueda cambiar, y cada consulta de la Data Access Layer filtra por él. Un error aquí no es un bug visual: es un cliente viendo datos de otro.
+
+<Callout kind="produccion" title="Dominios personalizados">
+Cuando los tenants traen su propio dominio (`tienda-acme.com`), Proxy los resuelve igual, pero con una tabla dominio → tenant. Los certificados TLS y la verificación de DNS los gestiona la plataforma (Vercel lo hace por API).
+</Callout>
+
+## Multi-Zones
+
+Una **zona** es una app de Next.js normal con un `assetPrefix` para que sus assets no choquen con los de las demás:
+
+```ts title="blog/next.config.ts"
+const nextConfig: NextConfig = { assetPrefix: "/blog-static" };
+```
+
+Una de las apps (o cualquier proxy HTTP) enruta cada ruta a su zona con `rewrites`:
+
+```ts title="principal/next.config.ts"
+async rewrites() {
+  return [
+    { source: "/blog", destination: `${process.env.BLOG_DOMAIN}/blog` },
+    { source: "/blog/:path+", destination: `${process.env.BLOG_DOMAIN}/blog/:path+` },
+    { source: "/blog-static/:path+", destination: `${process.env.BLOG_DOMAIN}/blog-static/:path+` },
+  ];
+}
+```
+
+Las rutas deben ser **únicas por zona**: dos zonas sirviendo `/blog` son un conflicto. Si la decisión de a qué zona ir es dinámica (un feature flag), se puede hacer en Proxy con `NextResponse.rewrite`, aunque `rewrites` en la config tiene menos latencia.
+
+### Lo que cambia para el usuario
+
+- Navegar **dentro** de una zona es una navegación suave (cliente).
+- Navegar **entre** zonas es una **navegación completa**: se descarga la otra app. Por eso las rutas que se visitan juntas deberían vivir en la misma zona.
+- Los enlaces a otra zona usan `<a>`, **no** `<Link>`: Next.js intentaría prefetchear y navegar en el cliente a una ruta que no existe en su propia app.
+
+### Server Actions entre zonas
+
+El dominio visible sirve varias apps, así que hay que declarar el origen de cara al usuario en `experimental.serverActions.allowedOrigins` de cada zona.
+
+<Callout kind="cuidado" title="Multi-Zones es una decisión organizativa">
+Divide una app cuando los **equipos** o los **ciclos de despliegue** lo exigen, no por tamaño de código. Cada frontera de zona añade navegaciones completas, código compartido que versionar (normalmente en un monorepo) y coordinación de feature flags entre despliegues.
+</Callout>
+
+<Quiz items={[
+  {
+    question: "En multi-tenant, ¿por qué Proxy usa rewrite y no redirect?",
+    options: [
+      "Por rendimiento de caché",
+      "Para servir la ruta interna del tenant sin cambiar la URL que ve el visitante",
+      "Porque redirect no funciona con subdominios",
+      "Es indiferente"
+    ],
+    answer: 1,
+    why: "El visitante debe seguir viendo su dominio; internamente se resuelve a /sites/[tenant]."
+  },
+  {
+    question: "¿Por qué los enlaces entre zonas deben ser <a> y no <Link>?",
+    options: [
+      "Por SEO",
+      "Porque Link intentaría prefetchear y navegar en el cliente a una ruta que no pertenece a su app",
+      "Porque Link no admite URLs absolutas",
+      "Por accesibilidad"
+    ],
+    answer: 1,
+    why: "Entre zonas siempre hay una navegación completa."
+  },
+  {
+    question: "¿De dónde debe salir el tenant con el que se filtran los datos?",
+    options: [
+      "De un searchParam",
+      "Del host de la petición, resuelto en el servidor",
+      "De localStorage",
+      "De un campo oculto del formulario"
+    ],
+    answer: 1,
+    why: "Cualquier valor que el cliente controle podría cambiarse para ver datos de otro tenant."
+  }
+]} />

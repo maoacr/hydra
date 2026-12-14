@@ -1,0 +1,146 @@
+Hay cinco formas de redirigir en Next.js y cada una vive en un momento distinto del ciclo de la petición. Elegir mal no rompe nada de inmediato, pero cuesta rendimiento, SEO o código duplicado.
+
+## El mapa
+
+| API | Para qué | Dónde | Código HTTP |
+| --- | --- | --- | --- |
+| `redirect()` | Tras una mutación o un evento | Server Components, Server Functions, Route Handlers | 307 (303 en Server Actions) |
+| `permanentRedirect()` | Cuando la URL canónica cambió para siempre | Igual que `redirect` | 308 |
+| `useRouter()` | Navegar desde un evento del cliente | Event handlers en Client Components | — |
+| `redirects` en `next.config.ts` | Mapas de rutas conocidas en el build | Configuración | 307 o 308 |
+| `NextResponse.redirect` | Redirigir según una condición de la petición | Proxy | Cualquiera |
+
+Ordenadas por **momento**: `redirects` de la config y Proxy actúan **antes** de resolver la ruta; `redirect()` y `permanentRedirect()` actúan **durante** el render o la acción; `useRouter` actúa **en el cliente**.
+
+### El orden exacto de evaluación
+
+La referencia de Proxy documenta el orden en que Next.js procesa cada petición. Conviene tenerlo a mano cuando una regla "no hace nada":
+
+1. `headers` de `next.config.ts`
+2. `redirects` de `next.config.ts`
+3. Proxy (sus rewrites, redirects, respuestas…)
+4. `rewrites` de tipo `beforeFiles`
+5. Rutas del sistema de archivos (`public/`, `_next/static/`, `app/`…)
+6. `rewrites` de tipo `afterFiles`
+7. Rutas dinámicas (`/blog/[slug]`)
+8. `rewrites` de tipo `fallback`
+
+Una redirección de la config que coincide nunca llega a Proxy; un rewrite `fallback` solo se aplica si ninguna ruta coincidió.
+
+## `redirect()` y `permanentRedirect()`
+
+```ts title="app/actions.ts"
+"use server";
+import { redirect } from "next/navigation";
+import { updateTag } from "next/cache";
+
+export async function crearPost(formData: FormData) {
+  let id: string;
+  try {
+    id = await db.post.create(/* … */);
+  } catch {
+    return { error: "No se pudo crear el post." };
+  }
+  updateTag("posts");
+  redirect(`/posts/${id}`); // FUERA del try: redirect lanza una señal
+}
+```
+
+- `redirect()` **lanza** internamente. Dentro de un `try` sin volver a lanzar, el `catch` se la tragaría.
+- En una Server Action responde 303, que obliga al navegador a hacer un `GET` al destino (patrón *Post/Redirect/Get*).
+- En un componente que ya empezó a transmitir por streaming, el código HTTP ya se envió: la redirección se resuelve en el cliente (lección de Streaming).
+- `permanentRedirect()` es para cuando, por ejemplo, un usuario cambia su nombre de usuario y la URL antigua debe redirigir para siempre a la nueva.
+
+## `redirects` en la configuración
+
+Para mapas **conocidos y estables** (una migración de URLs, rutas renombradas):
+
+```ts title="next.config.ts"
+async redirects() {
+  return [
+    { source: "/blog/:slug", destination: "/articulos/:slug", permanent: true },
+    {
+      source: "/beta/:path*",
+      has: [{ type: "cookie", key: "beta", value: "1" }],
+      destination: "/nuevo/:path*",
+      permanent: false,
+    },
+  ];
+}
+```
+
+Admite parámetros, comodines, expresiones regulares y condiciones (`has`, `missing`) sobre cabeceras, cookies o query. Se evalúan **antes que Proxy** y no ejecutan código por petición, así que son la opción más barata.
+
+<Callout kind="cuidado" title="Límites de plataforma">
+Las plataformas pueden limitar cuántas reglas aceptan: la documentación cita como ejemplo el límite de 1.024 redirecciones en Vercel. Para miles de redirecciones (una migración de un CMS antiguo, por ejemplo), la guía propone Proxy con un mapa guardado fuera del código.
+</Callout>
+
+## Proxy: redirecciones condicionales
+
+Cuando la decisión depende de la petición (idioma, sesión, geografía, un experimento), Proxy es el lugar:
+
+```ts title="proxy.ts"
+export function proxy(request: NextRequest) {
+  const isLogged = request.cookies.has("session");
+  if (!isLogged && request.nextUrl.pathname.startsWith("/panel")) {
+    return NextResponse.redirect(new URL("/login", request.url));
+  }
+}
+```
+
+### Redirecciones a escala
+
+El patrón de la guía *Managing redirects at scale* para miles de entradas:
+
+1. Guardar el mapa (origen → destino, permanente o no) en una base de datos clave-valor o un JSON generado.
+2. En Proxy, consultar primero un **filtro de Bloom**: una estructura compacta que dice "seguro que no está" o "puede que esté" sin cargar el mapa entero.
+3. Solo si "puede que esté", consultar el mapa real (por ejemplo, con un Route Handler cacheado) y redirigir.
+
+Así, la inmensa mayoría de peticiones (las que no tienen redirección) solo pagan una comprobación en memoria.
+
+## `useRouter()` en el cliente
+
+```tsx
+"use client";
+const router = useRouter();
+<button onClick={() => router.push("/panel")}>Ir al panel</button>
+```
+
+Úsalo solo cuando la navegación nace de lógica del cliente. Para enlaces normales, `<Link>` es mejor: prefetch, accesibilidad y funciona sin JavaScript.
+
+## Redirigir vs reescribir
+
+Una **redirección** cambia la URL del navegador. Una **reescritura** (`rewrites` en la config o `NextResponse.rewrite` en Proxy) sirve otro contenido **sin** cambiar la URL: experimentos A/B, multi-tenant, o un proxy hacia otro servicio. El laboratorio de Proxy tiene ambos.
+
+<LabLink slug="proxy" />
+
+<Quiz items={[
+  {
+    question: "Tras crear un registro en una Server Action quieres llevar al usuario a su ficha. ¿Qué usas y dónde?",
+    options: [
+      "useRouter().push en la acción",
+      "redirect() fuera del try/catch",
+      "redirects en next.config",
+      "NextResponse.redirect"
+    ],
+    answer: 1,
+    why: "redirect() funciona lanzando, así que debe quedar fuera del try o volver a lanzarse."
+  },
+  {
+    question: "Migras 300 URLs de un blog antiguo con un mapa fijo. ¿Qué es lo más barato?",
+    options: ["Proxy con base de datos", "redirects en next.config.ts", "redirect() en cada página", "useRouter"],
+    answer: 1,
+    why: "Las reglas de la config no ejecutan código por petición."
+  },
+  {
+    question: "¿Qué diferencia hay entre redirect y rewrite?",
+    options: [
+      "Ninguna",
+      "La redirección cambia la URL del navegador; la reescritura sirve otro contenido sin cambiarla",
+      "Rewrite solo funciona en el cliente",
+      "Redirect solo funciona en Proxy"
+    ],
+    answer: 1,
+    why: "Es la diferencia que aprovechan los experimentos A/B y el multi-tenant."
+  }
+]} />

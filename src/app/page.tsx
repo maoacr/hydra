@@ -10,7 +10,12 @@ import { toLessonKey } from "@/lib/progress/lesson-key";
  * Inicio. Estático salvo por una isla cliente (RenderSpectrum).
  */
 export default function Home() {
-  const core = curriculum.find((m) => m.slug === "renderizado");
+  /** Tres tramos del temario: cómo funciona, cómo se construye, cómo se lleva a producción. */
+  const stages = [
+    { label: "Cómo funciona", range: "01–04", text: "App Router, Server Components, renderizado y caché: el modelo mental." },
+    { label: "Cómo se construye", range: "05–10", text: "Mutaciones, autenticación, UX avanzada, red, errores y optimización." },
+    { label: "Cómo se opera", range: "11–12", text: "Testing, despliegue, observabilidad y arquitectura." },
+  ];
 
   return (
     <main className="mx-auto w-full max-w-[1320px] px-5">
@@ -49,12 +54,16 @@ export default function Home() {
             {curriculum.length} módulos, {lessonSequence.length} lecciones, unas {Math.round(totalMinutes / 60)} horas de
             lectura. Sin introducción a React: asumimos hooks, componentes y JavaScript moderno.
           </p>
-          {core ? (
-            <p className="mt-4 border-l-[3px] border-rule-strong pl-3 text-sm text-ink-soft">
-              El núcleo es <Link href="/modulos/renderizado" className="font-semibold text-ink underline underline-offset-4">{core.title}</Link>
-              : {core.lessons.length} lecciones que van de CSR a Partial Prerendering.
-            </p>
-          ) : null}
+          <ol className="mt-5 space-y-3 border-l border-rule-strong pl-4">
+            {stages.map((stage) => (
+              <li key={stage.label}>
+                <p className="label text-muted">
+                  {stage.range} · {stage.label}
+                </p>
+                <p className="mt-0.5 text-sm text-ink-soft">{stage.text}</p>
+              </li>
+            ))}
+          </ol>
         </div>
 
         <ol className="divide-y divide-rule border-y border-rule-strong">

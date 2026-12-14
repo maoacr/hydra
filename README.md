@@ -23,8 +23,8 @@ Requiere Node.js 20.9+. Stack: Next.js 16.5 (Turbopack, Cache Components y Parti
 
 | Zona | Ruta | Qué es |
 | --- | --- | --- |
-| Temario | `/modulos` | 8 módulos y 27 lecciones en MDX, con diagramas de línea de tiempo y autoevaluaciones |
-| Laboratorios | `/lab` | 10 rutas reales construidas con cada patrón, con su propio código fuente visible |
+| Temario | `/modulos` | 12 módulos y 49 lecciones en MDX, con diagramas de línea de tiempo, retos y autoevaluaciones |
+| Laboratorios | `/lab` | 15 rutas reales (renderizado, caché, Server Actions, autenticación, estado en la URL, Activity y View Transitions, Draft Mode, i18n, Proxy…) con su propio código fuente visible |
 | Simulador | `/lab/simulador` | Árbol de decisión interactivo: describe un fragmento de UI y propone origen y código |
 | Tu progreso | `/progreso` | Lecciones completadas, aciertos en quizzes y labs visitados; exportar, importar y borrar |
 
@@ -54,7 +54,7 @@ src/
 ├── content/
 │   ├── curriculum.ts        # fuente única de verdad del temario
 │   ├── labs.ts              # registro de laboratorios
-│   ├── lesson-loaders.ts    # mapa explícito lección → módulo MDX
+│   ├── lesson-loaders.ts    # mapa lección → módulo MDX (generado en predev/prebuild)
 │   └── lessons/**.mdx       # contenido
 ├── components/
 │   ├── lesson/              # Callout, Quiz, Timeline, LabLink… (disponibles en MDX)
@@ -71,7 +71,7 @@ src/
 ### Decisiones y por qué
 
 - **Datos separados de la presentación (SRP).** El temario, los laboratorios, las líneas de tiempo y el árbol de decisión del simulador son datos o funciones puras (`curriculum.ts`, `labs.ts`, `timelines.ts`, `strategy.ts`). Los componentes solo los presentan. Por eso `recommendStrategy` se puede testear sin React.
-- **Abierto a extensión (OCP).** Añadir una lección es añadir una entrada en `curriculum.ts`, un `.mdx` y una línea en `lesson-loaders.ts`; navegación, índice, anterior/siguiente y metadata se derivan solos. Un laboratorio nuevo se compone con `LabFrame` sin modificarlo.
+- **Abierto a extensión (OCP).** Añadir una lección es añadir una entrada en `curriculum.ts` y su `.mdx`; el registro de lecciones (`scripts/generate-lesson-loaders.mjs`), la navegación, el índice, anterior/siguiente y la metadata se derivan solos. Un laboratorio nuevo se compone con `LabFrame` sin modificarlo.
 - **Componentes con una sola razón para cambiar.** `CurriculumTree` es puro y se usa tanto en el static shell como dentro de la isla cliente que resalta la lección activa (`ActiveCurriculumNav`), en lugar de duplicar la lista.
 - **Fronteras cliente mínimas.** Solo son Client Components los que necesitan estado o APIs del navegador (quiz, sello de render, simulador, controles). Todo lo demás es Server Component y no envía JavaScript.
 - **El sitio practica lo que enseña.** Cache Components está activado globalmente; las lecciones son SSG, los labs usan `'use cache'`, `cacheTag`, `updateTag`, Suspense y Server Actions reales, y la salida de `next build` muestra los símbolos `○` / `◐` que explican las lecciones.
@@ -81,11 +81,22 @@ src/
 
 | Script | Qué hace |
 | --- | --- |
-| `npm run dev` | Genera el código resaltado de los labs y arranca el servidor de desarrollo |
+| `npm run dev` | Genera el registro de lecciones y el código resaltado de los labs, y arranca el servidor de desarrollo |
 | `npm run build` | Ídem y compila para producción |
 | `npm run lint` | ESLint (incluye las reglas de React Compiler / hooks) |
 | `npm run typecheck` | Comprobación de tipos con `tsc` |
 | `npm test` | Tests unitarios (Vitest) de la capa de progreso |
+
+## Variables de entorno (opcionales)
+
+Los laboratorios funcionan sin configuración. En un despliegue propio conviene definir:
+
+| Variable | Para qué |
+| --- | --- |
+| `LAB_SESSION_SECRET` | Secreto de firma de la sesión del laboratorio de autenticación (`openssl rand -base64 32`) |
+| `LAB_DRAFT_SECRET` | Secreto del enlace de Draft Mode (por defecto `hydra-preview`, visible en el propio laboratorio) |
+
+Los datos de los laboratorios de Server Actions, autenticación y Draft Mode viven en memoria del servidor a propósito: se reinician al reiniciar el proceso y, en serverless, pueden no compartirse entre instancias.
 
 ## Cómo usarlo para estudiar
 

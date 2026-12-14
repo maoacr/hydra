@@ -1,0 +1,115 @@
+Un proyecto de Next.js se configura en tres sitios: `next.config.ts` (cómo se compila y sirve la app), los archivos `.env*` (valores que cambian por entorno) y `tsconfig.json` (tipos). Esta lección recoge lo que de verdad usarás en producción.
+
+## Variables de entorno
+
+### Orden de carga
+
+Next.js busca cada variable en este orden y **se detiene en la primera coincidencia**:
+
+1. `process.env` (lo que define el sistema o la plataforma)
+2. `.env.$(NODE_ENV).local`
+3. `.env.local` (no se lee cuando `NODE_ENV` es `test`)
+4. `.env.$(NODE_ENV)`
+5. `.env`
+
+`NODE_ENV` solo admite `development`, `production` y `test`. `next dev` asigna `development` y el resto de comandos `production`. Los archivos `.env*` van en la raíz del proyecto aunque uses `src/`.
+
+| Archivo | ¿Se sube a git? | Para qué |
+| --- | --- | --- |
+| `.env` | Sí, sin secretos | Valores por defecto compartidos |
+| `.env.development` / `.env.production` | Sí, sin secretos | Valores por entorno |
+| `.env.test` | Sí | Valores para tests |
+| `.env*.local` | **Nunca** | Secretos y ajustes de tu máquina |
+
+### Servidor vs navegador
+
+Por defecto, **las variables solo existen en el servidor**. Para exponer una al navegador se prefija con `NEXT_PUBLIC_`, y entonces Next.js la **incrusta en el bundle durante `next build`**:
+
+```ts
+// Se reemplaza en el build por el valor literal.
+analytics.init(process.env.NEXT_PUBLIC_ANALYTICS_ID);
+
+// ✗ No se incrusta: el acceso dinámico no se puede resolver en el build.
+const key = "NEXT_PUBLIC_ANALYTICS_ID";
+analytics.init(process.env[key]);
+```
+
+<Callout kind="cuidado" title="Una imagen de build, varios entornos">
+Si construyes una vez y promueves el mismo artefacto de staging a producción, las `NEXT_PUBLIC_*` conservan el valor del build. Para configuración del cliente que cambie por entorno, léela en el servidor (que sí evalúa `process.env` en tiempo de ejecución durante el render dinámico) y pásala como prop.
+</Callout>
+
+### Fuera del runtime de Next.js
+
+Para scripts, configuración de un ORM o un test runner, el paquete `@next/env` carga los `.env*` con las mismas reglas:
+
+```ts title="vitest.setup.ts"
+import { loadEnvConfig } from "@next/env";
+loadEnvConfig(process.cwd());
+```
+
+## `next.config.ts`: lo esencial
+
+```ts title="next.config.ts"
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,          // modelo de renderizado actual
+  typedRoutes: true,              // <Link href> tipado contra tus rutas
+  images: {
+    remotePatterns: [{ protocol: "https", hostname: "cdn.example.com" }],
+    qualities: [75, 90],
+  },
+  serverExternalPackages: ["sharp-addon"], // no empaquetar; require nativo en el servidor
+  transpilePackages: ["@acme/ui"],         // compilar paquetes del monorepo
+  async redirects() {
+    return [{ source: "/blog/:slug", destination: "/articulos/:slug", permanent: true }];
+  },
+  async headers() {
+    return [{ source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] }];
+  },
+};
+
+export default nextConfig;
+```
+
+| Opción | Problema que resuelve |
+| --- | --- |
+| `serverExternalPackages` | Paquetes con binarios nativos o `require` dinámico que fallan al empaquetarse |
+| `transpilePackages` | Paquetes locales (monorepo) o de `node_modules` que publican TypeScript o JSX sin compilar |
+| `typedRoutes` | Enlaces rotos detectados por TypeScript |
+| `output: "standalone"` | Imagen mínima para Docker (lección de despliegue) |
+| `basePath` / `assetPrefix` | App servida bajo un subpath o assets desde un CDN |
+
+## TypeScript
+
+Next.js genera tipos a partir de tus rutas durante `next dev`, `next build` o `next typegen`: `PageProps`, `LayoutProps`, `RouteContext` y, con `typedRoutes`, los `href` válidos de `<Link>`. El plugin de TypeScript de Next.js (configurado en `tsconfig.json` por `create-next-app`) avisa en el editor de errores propios del framework, como exportar opciones de segmento inválidas.
+
+## Turbopack
+
+Desde Next.js 16, **Turbopack es el bundler por defecto** en `dev` y `build`. Su configuración vive en la clave `turbopack` de `next.config.ts` (reglas de loaders, alias de resolución). Hydra la usa para el loader de Tailwind y para MDX, cuyos plugins se pasan como **strings** porque Turbopack, escrito en Rust, no puede recibir funciones de JavaScript.
+
+<Quiz items={[
+  {
+    question: "Defines API_URL en .env y en .env.local, en desarrollo. ¿Cuál gana?",
+    options: [".env", ".env.local", "El último que se editó", "Ninguno: error"],
+    answer: 1,
+    why: "El orden de búsqueda es process.env, .env.development.local, .env.local, .env.development y .env."
+  },
+  {
+    question: "¿Qué ocurre con process.env.NEXT_PUBLIC_X en el código del cliente?",
+    options: [
+      "Se lee en tiempo de ejecución desde el servidor",
+      "Se reemplaza por su valor literal durante next build",
+      "Es undefined siempre",
+      "Se cifra"
+    ],
+    answer: 1,
+    why: "Las variables NEXT_PUBLIC se incrustan en el bundle en el build."
+  },
+  {
+    question: "Un paquete de tu monorepo publica TypeScript sin compilar. ¿Qué opción usas?",
+    options: ["serverExternalPackages", "transpilePackages", "optimizePackageImports", "assetPrefix"],
+    answer: 1,
+    why: "transpilePackages hace que Next.js compile ese paquete como parte de la app."
+  }
+]} />

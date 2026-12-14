@@ -1,0 +1,143 @@
+ISR y `'use cache'` hacen que el contenido se sirva rápido y viejo a propósito. Eso es justo lo que un editor **no** quiere cuando revisa un borrador antes de publicarlo. **Draft Mode** resuelve el conflicto: para quien lo activa, se saltan todas las cachés; para el resto de visitantes, nada cambia.
+
+## Qué hace exactamente
+
+Cuando una petición trae la cookie de Draft Mode, según la documentación:
+
+- Los `fetch()` se saltan la caché de Next.js y van a la red.
+- Los componentes y funciones con `'use cache'` **se vuelven a ejecutar en cada petición** y su resultado **no se guarda**.
+- `unstable_cache` también se omite.
+- La página queda fuera de la caché de ISR y se sirve con `Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate`.
+
+Funciona igual tanto si la página es estática como si viene de caché o se está revalidando.
+
+## El flujo con un CMS headless
+
+1. El CMS abre en una pestaña nueva una URL como `/api/draft?secret=XXX&slug=/posts/hola` cuando el editor pulsa "Previsualizar".
+2. Un **Route Handler** valida el secreto, activa Draft Mode (pone la cookie) y redirige al slug.
+3. La página se renderiza leyendo el contenido más reciente, incluido el borrador.
+4. Un banner muestra que es una previsualización y ofrece salir.
+
+```ts title="app/api/draft/route.ts"
+import { draftMode } from "next/headers";
+import { redirect } from "next/navigation";
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const secret = searchParams.get("secret");
+  const slug = searchParams.get("slug");
+
+  if (secret !== process.env.DRAFT_SECRET || !slug?.startsWith("/")) {
+    return new Response("Invalid token", { status: 401 });
+  }
+
+  // Comprobar que el slug existe evita redirecciones abiertas
+  const post = await cms.getPostBySlug(slug);
+  if (!post) return new Response("Invalid slug", { status: 401 });
+
+  (await draftMode()).enable(); // cookie __prerender_bypass
+  redirect(slug);
+}
+```
+
+<Callout kind="cuidado" title="Valida secreto y destino">
+Sin secreto, cualquiera puede activar Draft Mode para sí mismo y saltarse tus cachés (más carga para tu CMS). Sin validar el slug, el handler se convierte en una redirección abierta. Redirige al slug del recurso encontrado, no al que llegó en la URL.
+</Callout>
+
+## Con Cache Components
+
+Puedes leer `isEnabled` **dentro** de un ámbito `'use cache'` para mostrar un indicador. La caché igualmente se omite, así que el componente se ejecuta con datos frescos en cada petición de borrador:
+
+```tsx title="app/posts/[slug]/page.tsx"
+import { draftMode } from "next/headers";
+import { cacheLife, cacheTag } from "next/cache";
+
+async function Post({ slug }: { slug: string }) {
+  "use cache";
+  cacheLife("max");
+  cacheTag(`post-${slug}`);
+
+  const post = await cms.getPost(slug);
+  const { isEnabled } = await draftMode();
+
+  return (
+    <article>
+      {isEnabled ? <p role="status">Vista previa del borrador</p> : null}
+      <h1>{post.title}</h1>
+    </article>
+  );
+}
+```
+
+`enable()` y `disable()` **no** se pueden llamar dentro de un ámbito con caché: se activan y desactivan desde un Route Handler o una Server Action.
+
+### Cuando el CMS tiene un endpoint de borradores
+
+Si el borrador vive en otra URL o requiere otras credenciales, ramifica el fetch según `isEnabled`. La omisión de caché sigue aplicando en ambas ramas; la bifurcación solo decide de dónde leer.
+
+```ts
+async function getPost(slug: string) {
+  const { isEnabled } = await draftMode();
+  const base = isEnabled ? "https://cms.example.com/preview" : "https://cms.example.com/published";
+  return fetch(`${base}/posts/${slug}`).then((r) => r.json());
+}
+```
+
+## Salir de Draft Mode
+
+```ts title="app/actions/draft.ts"
+"use server";
+import { draftMode } from "next/headers";
+
+export async function salirDeBorrador() {
+  (await draftMode()).disable();
+}
+```
+
+Desde un banner, un `<form action={salirDeBorrador}>` basta. La documentación recuerda que `GET` debería ser seguro y de solo lectura; el handler de entrada usa `GET` porque es lo que soportan los CMS, pero para salir es preferible un `POST` (una Server Action lo es).
+
+<LabLink slug="draft" />
+
+<Challenge title="Previsualiza un borrador como lo haría un editor">
+
+1. Abre el laboratorio en una ventana normal y en una de incógnito. Ambas ven la versión publicada.
+2. En la normal, activa la previsualización, edita el borrador y comprueba que solo esa ventana lo ve.
+3. Pulsa "Publicar" y observa que la de incógnito recibe el cambio tras la revalidación por etiqueta.
+
+</Challenge>
+
+<Quiz items={[
+  {
+    question: "Con Draft Mode activo, ¿qué pasa con una función 'use cache' con cacheLife('max')?",
+    options: [
+      "Devuelve el resultado cacheado",
+      "Se ejecuta en cada petición y su resultado no se guarda",
+      "Lanza un error",
+      "Se cachea solo para el editor"
+    ],
+    answer: 1,
+    why: "Draft Mode omite todas las capas de caché para esa petición."
+  },
+  {
+    question: "¿Dónde puedes llamar a draftMode().enable()?",
+    options: [
+      "Dentro de un componente con 'use cache'",
+      "En un Route Handler o una Server Action",
+      "En proxy.ts",
+      "En un Client Component"
+    ],
+    answer: 1,
+    why: "enable() y disable() no se permiten dentro de ámbitos cacheados."
+  },
+  {
+    question: "¿Por qué validar el slug en el handler de entrada?",
+    options: [
+      "Por SEO",
+      "Para evitar una redirección abierta a URLs arbitrarias",
+      "Porque redirect() lo exige",
+      "Para cachear el borrador"
+    ],
+    answer: 1,
+    why: "Redirigir a lo que llega en la query sin comprobarlo permite usar tu dominio para redirigir a cualquier sitio."
+  }
+]} />

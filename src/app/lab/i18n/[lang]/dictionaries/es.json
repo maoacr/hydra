@@ -1,0 +1,9 @@
+{
+  "title": "Hola desde la versión en español",
+  "description": "Esta página se prerenderizó en el build para cada idioma de generateStaticParams. El texto sale de un diccionario JSON cargado en el servidor.",
+  "price": "Precio",
+  "date": "Fecha de publicación",
+  "cart": "Añadir al carrito",
+  "switch": "Cambiar idioma",
+  "negotiated": "Llegaste aquí porque Proxy leyó tu cabecera Accept-Language."
+}
