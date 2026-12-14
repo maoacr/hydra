@@ -4,6 +4,8 @@ import { ProgressDashboard } from "@/components/progress/progress-dashboard";
 export const metadata: Metadata = {
   title: "Tu progreso",
   description: "Lecciones completadas, resultados de los quizzes y laboratorios visitados. Guardado en tu navegador.",
+  // Contenido distinto para cada visitante (localStorage): no aporta nada a un buscador.
+  robots: { index: false, follow: true },
 };
 
 /**
